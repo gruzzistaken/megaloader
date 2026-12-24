@@ -72,9 +72,10 @@ static int callback_count, block_keys;
 static BYTE down[256], pressed[256], hidden[256];
 static DWORD last_down[256];
 static unsigned frames;
+static LONGLONG last_frame, clock_now(void);
 
 #ifdef LOADER_TEST
-__declspec(dllexport) BYTE test_keys[256];
+__declspec(dllexport) BYTE test_keys[256], test_away;
 #endif
 
 static int key_held(int key) { return key >= 0 && key < 256 && down[key]; }
@@ -145,6 +146,7 @@ static void new_frame(const BYTE *keys)
     if (++frames >= 600 && frames % 60 == 0) guard_done();
     read_vr();
     for (i = 0; i < callback_count; i++) callbacks[i]();
+    last_frame = clock_now();
 }
 
 /* ------------------------------------------------------------ the headset
@@ -309,6 +311,32 @@ static void show_vr_text(const char *text)
 
 typedef HRESULT (WINAPI *GetStateFn)(IDirectInputDevice8A *, DWORD, void *);
 typedef HRESULT (WINAPI *CreateDeviceFn)(IDirectInput8A *, REFGUID, IDirectInputDevice8A **, IUnknown *);
+/* The game doesn't read the keyboard while another window is in front, and with a headset on that is
+ * normal. It still asks Windows for the window in front every time, so mods get their frame there. */
+typedef HWND (WINAPI *ForegroundFn)(void);
+static ForegroundFn real_foreground;
+static LONGLONG last_frame;
+static LONGLONG clock_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static HWND WINAPI my_foreground(void)
+{
+    static const BYTE no_keys[256];
+    static LONGLONG per_ms;
+    static int told;
+    HWND window = real_foreground();
+    DWORD process = 0;
+    GetWindowThreadProcessId(window, &process);
+#ifdef LOADER_TEST
+    process = test_away ? 0 : GetCurrentProcessId();
+#endif
+    if (process == GetCurrentProcessId()) return window;
+    if (!per_ms) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); per_ms = f.QuadPart / 1000; }
+    if (clock_now() - last_frame < 3 * per_ms) return window;       /* it can ask more than once in a frame */
+    if (!told) log_line("another window is in front, mods carry on without the keyboard");
+    told = 1;
+    new_frame(no_keys);
+    return window;
+}
+
 static GetStateFn real_get_state;
 static CreateDeviceFn real_create_device;
 
@@ -687,23 +715,24 @@ __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE instance, DWOR
     return result;
 }
 
-/* Points the game's own D3D11CreateDeviceAndSwapChain entry at ours. */
-static void connect_screen(void)
+/* Points one of the game's own entries for a Windows function at ours. Gives the real one. */
+static void *swap_import(const char *from, const char *function, void *with)
 {
     BYTE *base = (BYTE *)GetModuleHandleA(NULL);
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
     IMAGE_IMPORT_DESCRIPTOR *dll = (IMAGE_IMPORT_DESCRIPTOR *)(base + nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
     for (; dll->Name; dll++) {
         IMAGE_THUNK_DATA *name, *slot;
-        if (_stricmp((char *)base + dll->Name, "d3d11.dll") != 0 || !dll->OriginalFirstThunk) continue;
+        if (_stricmp((char *)base + dll->Name, from) != 0 || !dll->OriginalFirstThunk) continue;
         name = (IMAGE_THUNK_DATA *)(base + dll->OriginalFirstThunk);
         slot = (IMAGE_THUNK_DATA *)(base + dll->FirstThunk);
         for (; name->u1.AddressOfData; name++, slot++) {
             if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal)) continue;
-            if (strcmp((char *)((IMAGE_IMPORT_BY_NAME *)(base + name->u1.AddressOfData))->Name, "D3D11CreateDeviceAndSwapChain") == 0)
-                real_create = (CreateFn)swap_pointer((void **)&slot->u1.Function, my_create);
+            if (strcmp((char *)((IMAGE_IMPORT_BY_NAME *)(base + name->u1.AddressOfData))->Name, function) == 0)
+                return swap_pointer((void **)&slot->u1.Function, with);
         }
     }
+    return NULL;
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
@@ -722,7 +751,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
         if (active) {
             trim_log();
             log_line("---- MegaLoader starting");
-            connect_screen();
+            real_create = (CreateFn)swap_import("d3d11.dll", "D3D11CreateDeviceAndSwapChain", my_create);
+            real_foreground = GetForegroundWindow;
+            if (!swap_import("user32.dll", "GetForegroundWindow", my_foreground)) log_line("mods will rest while another window is in front");
             if (!real_create) log_line("could not find the game's screen setup, so no text can be shown");
         }
     }

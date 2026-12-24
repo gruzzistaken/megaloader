@@ -10,9 +10,9 @@ static IDXGISwapChain *chain; static ID3D11Device *dev; static ID3D11DeviceConte
 static ID3D11RenderTargetView *rtv;
 static int fails;
 #define CHECK(c) do{ if(!(c)){printf("FAILED line %d: %s\n",__LINE__,#c);fails++;} }while(0)
-static BYTE seen[256];
+static BYTE seen[256], *away;
 static void step(int n){ while(n--){ float bg[4]={0.2f,0.4f,0.8f,1}; ID3D11RenderTargetView *now=NULL;
-  IDirectInputDevice8_GetDeviceState(kb,256,seen);
+  if(away&&*away){ GetForegroundWindow(); GetForegroundWindow(); } else IDirectInputDevice8_GetDeviceState(kb,256,seen);
   ID3D11DeviceContext_OMSetRenderTargets(ctx,1,&rtv,NULL); ID3D11DeviceContext_ClearRenderTargetView(ctx,rtv,bg);
   IDXGISwapChain_Present(chain,0,0);
   ID3D11DeviceContext_OMGetRenderTargets(ctx,1,&now,NULL); CHECK(now==rtv); if(now) ID3D11RenderTargetView_Release(now); Sleep(10);} }
@@ -24,6 +24,7 @@ static int shot(const char *file){ ID3D11Texture2D *b,*c; D3D11_TEXTURE2D_DESC d
   h.bfType=0x4d42; h.bfOffBits=54; h.bfSize=54+d.Width*d.Height*4; i.biSize=40; i.biWidth=d.Width; i.biHeight=-(LONG)d.Height; i.biPlanes=1; i.biBitCount=32; fwrite(&h,14,1,f); fwrite(&i,40,1,f);
   for(y=0;y<d.Height;y++){ BYTE *r=(BYTE*)m.pData+y*m.RowPitch; for(x=0;x<d.Width;x++){ BYTE o[4]={r[x*4+2],r[x*4+1],r[x*4],255}; if(o[0]>240&&o[1]>240&&o[2]>240) light++; fwrite(o,4,1,f);} }
   fclose(f); ID3D11DeviceContext_Unmap(ctx,(ID3D11Resource*)c,0); ID3D11Texture2D_Release(c); ID3D11Texture2D_Release(b); return light; }
+static int beats; static void beat(void){ beats++; }
 int main(void){ DXGI_SWAP_CHAIN_DESC sd={0}; IDirectInput8A *di; HRESULT hr; ID3D11Texture2D *b; int n;
   HWND w=CreateWindowA("STATIC","host",WS_POPUP,0,0,1280,720,NULL,NULL,NULL,NULL);
   sd.BufferCount=1; sd.BufferDesc.Width=1280; sd.BufferDesc.Height=720; sd.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; sd.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow=w; sd.SampleDesc.Count=1; sd.Windowed=TRUE;
@@ -47,6 +48,9 @@ int main(void){ DXGI_SWAP_CHAIN_DESC sd={0}; IDirectInput8A *di; HRESULT hr; ID3
     f->pad[1].axis[0].y=.9f; f->pad[1].pressed=1ull<<33; step(2); CHECK(api->vr_buttons()==(VR_UP|VR_TRIGGER)); CHECK(ASK&&s.pressed==1ull<<33&&s.axis[0].y>.8f);
     api->block_vr(1); step(2); CHECK(api->vr_buttons()==(VR_UP|VR_TRIGGER)); CHECK(ASK&&!s.pressed&&s.axis[0].y==0); api->block_vr(0); step(2); CHECK(ASK&&!s.pressed); f->pad[1].axis[0].y=0; f->pad[1].pressed=0; step(2); f->pad[1].pressed=128; CHECK(ASK&&s.pressed==128);
     step(2); CHECK(api->vr_buttons()==VR_LOWER); f->pad[0].pressed=f->pad[1].pressed=1ull<<32; step(2); CHECK(api->vr_buttons()==(VR_BOTH_STICKS|VR_OTHER)); f->token=2; step(2); CHECK(!api->vr_buttons()); tap(0x52); CHECK(f->pictures==2); }
+  /* another window in front, as with a headset on: the game leaves the keyboard alone, but mods and their controllers still get every frame, once */
+  { HMODULE d=GetModuleHandleA("dinput8.dll"); const MegaApi *api=*(const MegaApi**)GetProcAddress(d,"test_api"); GetForegroundWindow(); away=(BYTE*)GetProcAddress(d,"test_away"); CHECK(away!=NULL); beats=0; api->on_frame(beat); step(10); CHECK(beats==10); GetForegroundWindow(); CHECK(beats==10);
+    *away=1; beats=0; keys[0x48]=0x80; step(50); CHECK(beats==50); CHECK(!api->key_held(0x48)); keys[0x48]=0; *away=0; step(20); }
   /* the crash marker: another program has it open for a while, and it still goes away */
   { HANDLE other=CreateFileA("Mods\\starting.tmp",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL); CHECK(other!=INVALID_HANDLE_VALUE); step(660); CHECK(GetFileAttributesA("Mods\\starting.tmp")!=INVALID_FILE_ATTRIBUTES); CloseHandle(other); step(61); CHECK(GetFileAttributesA("Mods\\starting.tmp")==INVALID_FILE_ATTRIBUTES); }
   printf(fails?"%d FAILED\n":"ALL OK\n",fails); return fails; }
