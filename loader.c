@@ -27,19 +27,20 @@ static int active;
 /* ------------------------------------------------------------------ log */
 static void log_line(const char *format, ...)
 {
+    static FILE *file;          /* stays open: opening it takes 50 times longer than writing a line */
     char path[MAX_PATH + 32], line[1024];
     va_list args;
-    FILE *file;
     SYSTEMTIME t;
     va_start(args, format);
     vsnprintf(line, sizeof line, format, args);
     va_end(args);
-    snprintf(path, sizeof path, "%sMods\\loader_log.txt", folder);
-    file = fopen(path, "a");
-    if (!file) return;
+    if (!file) {
+        snprintf(path, sizeof path, "%sMods\\loader_log.txt", folder);
+        if (!(file = fopen(path, "a"))) return;
+    }
     GetLocalTime(&t);
     fprintf(file, "%02d:%02d:%02d.%03d %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
-    fclose(file);
+    fflush(file);               /* so nothing is missing after a crash */
 }
 
 /* Keeps one older log, so the file can't grow without end. */
