@@ -164,39 +164,52 @@ typedef BYTE (__thiscall *VrStatePoseFn)(void *, int, DWORD, VrState *, DWORD, v
 static VrStateFn real_vr_state;
 static VrStatePoseFn real_vr_state_pose;
 static void **vr_system, **vr_overlay;
+static DWORD (__cdecl *vr_token)(void);
+static DWORD vr_started;
 static unsigned vr_held;
 static volatile int vr_blocked, vr_waiting, vr_failed;
 static volatile DWORD vr_asking;        /* the thread that is asking for the mods, which always get an answer */
 
 static BYTE __thiscall my_vr_state(void *, DWORD, VrState *, DWORD), __thiscall my_vr_state_pose(void *, int, DWORD, VrState *, DWORD, void *);
 /* 1 once the game has started SteamVR. It looks again now and then, because that can take a while. */
-static int vr_ready(void)
+static int find_headset(void)
 {
-    static DWORD next, started;
-    static DWORD (__cdecl *token)(void);
+    static DWORD next;
     HMODULE dll;
-    void *(__cdecl *get)(const char *, int *), **game;
+    void *(__cdecl *get)(const char *, int *), **game, **found;
     int error = 0;
-    if (vr_system && token() == started) return 1;
-    if (vr_system) { log_line("headset gone"); vr_system = NULL; vr_failed = 1; vr_held = 0; }    /* its number changes when SteamVR stops */
-    if (vr_failed || (int)(GetTickCount() - next) < 0) return 0;
+    if ((int)(GetTickCount() - next) < 0) return 0;
     next = GetTickCount() + 1000;
     if (!(dll = GetModuleHandleA("openvr_api.dll"))) return 0;
-    token = (void *)GetProcAddress(dll, "VR_GetInitToken");
+    vr_token = (void *)GetProcAddress(dll, "VR_GetInitToken");
     get = (void *)GetProcAddress(dll, "VR_GetGenericInterface");
-    if (!token || !get || !token()) return 0;
+    if (!vr_token || !get || !vr_token()) return 0;
     vr_overlay = get(VR_OVERLAY, &error);
     if (!vr_overlay || error) { vr_failed = 1; log_line("headset: no signs, error %d", error); return 0; }
     game = get(VR_SYSTEM + 8, &error);          /* the same thing the way the game has it: an object with a table */
-    vr_system = get(VR_SYSTEM, &error);
-    if (!vr_system || error) { vr_failed = 1; vr_system = NULL; log_line("headset: no controllers, error %d", error); return 0; }
+    found = get(VR_SYSTEM, &error);
+    if (!found || error) { vr_failed = 1; log_line("headset: no controllers, error %d", error); return 0; }
     if (game) {
         real_vr_state = (VrStateFn)swap_pointer(&(*(void ***)game)[DEVICE_STATE], my_vr_state);
         real_vr_state_pose = (VrStatePoseFn)swap_pointer(&(*(void ***)game)[DEVICE_STATE_POSE], my_vr_state_pose);
     }
-    started = token();
+    vr_started = vr_token();
+    vr_system = found;          /* last: from here on it's used */
     log_line("headset connected%s", real_vr_state ? "" : ", but the game keeps seeing the controllers");
     return 1;
+}
+
+/* The game's own thread and the one that draws both ask, so only one of them at a time does the looking. */
+static int vr_ready(void)
+{
+    static volatile LONG looking;
+    int ready = 0;
+    if (vr_failed || InterlockedExchange(&looking, 1)) return 0;        /* the next frame asks again */
+    if (!vr_system) ready = find_headset();
+    else if (vr_token() == vr_started) ready = 1;
+    else { log_line("headset gone"); vr_failed = 1; vr_held = 0; vr_blocked = vr_waiting = 0; }   /* its number changes when SteamVR stops */
+    InterlockedExchange(&looking, 0);
+    return ready;
 }
 
 /* The controllers rest, as far as the game knows, while a mod uses them. */
