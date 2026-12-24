@@ -11,6 +11,7 @@
 #include <d3d11.h>
 #include <dinput.h>
 #include <stdarg.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "megaloader.h"
@@ -93,6 +94,7 @@ static void guard_done(void);
 /* Keys and mouse buttons go in the log, but only while the game is in front:
  * nothing typed in another program is ever looked at. */
 static void read_vr(void);
+static int vr_ready(void), sign_shown, float_sign(void);
 static int game_in_front(void)
 {
 #ifdef LOADER_TEST
@@ -146,6 +148,7 @@ static void new_frame(const BYTE *keys)
     if (++frames >= 600 && frames % 60 == 0) guard_done();
     read_vr();
     for (i = 0; i < callback_count; i++) callbacks[i]();
+    if (sign_shown && vr_ready()) float_sign();
     last_frame = clock_now();
 }
 
@@ -154,8 +157,8 @@ static void new_frame(const BYTE *keys)
  * text, and for the controllers' buttons. SteamVR gives out its functions as plain lists; the numbers are places in those. */
 #define VR_OVERLAY       "FnTable:IVROverlay_018"
 #define VR_SYSTEM        "FnTable:IVRSystem_019"
-enum { MAKE_SIGN = 1, SIGN_ERROR = 9, SIGN_ORDER = 20, SIGN_WIDTH = 22, SIGN_ON_DEVICE = 35, SIGN_SHOW = 41, SIGN_HIDE = 42, SIGN_PICTURE = 60 };
-enum { DEVICE_ROLE = 19, DEVICE_CLASS = 20, DEVICE_STATE = 34, DEVICE_STATE_POSE = 35 };
+enum { MAKE_SIGN = 1, SIGN_ERROR = 9, SIGN_ORDER = 20, SIGN_WIDTH = 22, SIGN_IN_ROOM = 33, SIGN_ON_DEVICE = 35, SIGN_SHOW = 41, SIGN_HIDE = 42, SIGN_PICTURE = 60 };
+enum { DEVICE_POSES = 11, DEVICE_ROLE = 19, DEVICE_CLASS = 20, DEVICE_STATE = 34, DEVICE_STATE_POSE = 35 };
 #define VR_CONTROLLER    2              /* a class of device */
 #define VR_DEVICES       16             /* the first ones are enough: headset, base stations and controllers */
 #define STICK_FAR        0.6f
@@ -274,11 +277,76 @@ static void block_vr(int on)
     vr_blocked = on != 0;
 }
 
-/* Straight ahead and a bit down, and it moves along with the head. */
+/* The text floats in the room, straight ahead and a bit down. It stays where it is while he looks around on it, and
+ * glides after him when he turns further away. It never tilts. */
+#define SIGN_FAR         1.8f           /* meters */
+#define SIGN_LOOSE       0.26f          /* radians, 15 degrees: this far he can look away before it follows, */
+#define SIGN_CLOSE       0.03f          /* until it's this close again */
+#define SIGN_SPEED       4.0f           /* how fast it glides: this many times the way that's left, each second */
+#define ROOM             1              /* measured from the floor */
+typedef struct { float at[3][4], speed[3], turn[3]; int result; BYTE valid, connected; } VrPose;
+static unsigned __int64 vr_sign;
+static float sign_down;
+static int sign_shown, sign_new, sign_moving;
+static LONGLONG clock_now(void);
+static float length_of(const float *v) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+static int float_sign(void)
+{
+    static float way[3], head[3];           /* from the head to the sign, and the head itself, both smoothed */
+    static LONGLONG before, per_second;
+    float want[3], at[3][4], seconds, share, away, size, flat;
+    VrPose pose;
+    LONGLONG now = clock_now();
+    int k;
+    memset(&pose, 0, sizeof pose);
+    ((void (WINAPI *)(int, float, VrPose *, DWORD))vr_system[DEVICE_POSES])(ROOM, 0, &pose, 1);
+    if (!pose.valid) return 0;
+    if (!per_second) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); per_second = f.QuadPart; }
+    seconds = (float)(now - before) / per_second;
+    before = now;
+    for (k = 0; k < 3; k++) want[k] = -pose.at[k][2];        /* a headset looks along its -z */
+    flat = sqrtf(want[0] * want[0] + want[2] * want[2]);
+    if (flat < 0.3f) {                                      /* straight up or down says nothing about where ahead is */
+        if (sign_new) { want[0] = -pose.at[0][1] * want[1]; want[2] = -pose.at[2][1] * want[1]; flat = sqrtf(want[0] * want[0] + want[2] * want[2]); }
+        else { want[0] = way[0]; want[2] = way[2]; flat = sqrtf(way[0] * way[0] + way[2] * way[2]); }
+        if (flat < 0.01f) return 0;
+        want[1] = want[1] > 0 ? 0.9f : -0.9f;
+        want[0] *= 0.44f / flat; want[2] *= 0.44f / flat;
+    }
+    want[1] -= sign_down / SIGN_FAR;
+    size = length_of(want);
+    for (k = 0; k < 3; k++) want[k] /= size;
+    if (sign_new || seconds > 1) {
+        memcpy(way, want, sizeof way);
+        for (k = 0; k < 3; k++) head[k] = pose.at[k][3];
+        sign_new = sign_moving = 0;
+    }
+    away = acosf(fminf(1, way[0] * want[0] + way[1] * want[1] + way[2] * want[2]));
+    if (away > SIGN_LOOSE) sign_moving = 1;
+    if (away < SIGN_CLOSE) sign_moving = 0;
+    share = 1 - expf(-SIGN_SPEED * seconds);
+    for (k = 0; k < 3; k++) {
+        head[k] += (pose.at[k][3] - head[k]) * share;
+        if (sign_moving) way[k] += (want[k] - way[k]) * share;
+    }
+    size = length_of(way);
+    if (size < 0.1f) { sign_new = 1; return 1; }            /* he turned right around: it starts again in front */
+    for (k = 0; k < 3; k++) way[k] /= size;
+    flat = sqrtf(way[0] * way[0] + way[2] * way[2]);
+    if (flat < 0.01f) return 1;
+    /* its front looks at him: z is towards him, x to his right, y up */
+    at[0][2] = -way[0]; at[1][2] = -way[1]; at[2][2] = -way[2];
+    at[0][0] = -way[2] / flat; at[1][0] = 0; at[2][0] = way[0] / flat;
+    at[0][1] = at[1][2] * at[2][0] - at[2][2] * at[1][0];
+    at[1][1] = at[2][2] * at[0][0] - at[0][2] * at[2][0];
+    at[2][1] = at[0][2] * at[1][0] - at[1][2] * at[0][0];
+    for (k = 0; k < 3; k++) at[k][3] = head[k] + way[k] * SIGN_FAR;
+    return !((int (WINAPI *)(unsigned __int64, int, void *))vr_overlay[SIGN_IN_ROOM])(vr_sign, ROOM, at);
+}
+
 static void show_vr_text(const char *text)
 {
     static char shown[4096];
-    static unsigned __int64 sign;
     float at[3][4] = {{1, 0, 0, 0}, {0, 1, 0, -0.1f}, {0, 0, 1, -1.8f}};
     const char *c;
     DWORD *pixels;
@@ -288,22 +356,25 @@ static void show_vr_text(const char *text)
     if (!strcmp(text, shown) || !vr_ready()) return;
     snprintf(shown, sizeof shown, "%s", text);
 #define SIGN(place, ...) ((int (WINAPI *)(unsigned __int64, __VA_ARGS__))vr_overlay[place])
-    if (!sign) {
-        if ((error = ((int (WINAPI *)(const char *, const char *, unsigned __int64 *))vr_overlay[MAKE_SIGN])("megaloader.text", "MegaLoader", &sign))) {
-            log_line("headset: can't make a sign, %s", ((const char *(WINAPI *)(int))vr_overlay[SIGN_ERROR])(error));
-            vr_failed = 1; sign = 0;
+    if (!vr_sign) {
+        if ((error = ((int (WINAPI *)(const char *, const char *, unsigned __int64 *))vr_overlay[MAKE_SIGN])("megaloader.text", "MegaLoader", &vr_sign))) {
+            log_line("headset: can't make a vr_sign, %s", ((const char *(WINAPI *)(int))vr_overlay[SIGN_ERROR])(error));
+            vr_failed = 1; vr_sign = 0;
             return;
         }
-        SIGN(SIGN_ORDER, DWORD)(sign, 10);
+        SIGN(SIGN_ORDER, DWORD)(vr_sign, 10);
     }
-    if (!*text) { ((int (WINAPI *)(unsigned __int64))vr_overlay[SIGN_HIDE])(sign); return; }
+    if (!*text) { ((int (WINAPI *)(unsigned __int64))vr_overlay[SIGN_HIDE])(vr_sign); sign_shown = 0; return; }
     if (!(bitmap = draw_text(text, 28, &w, &h, &pixels))) return;
     for (c = text; *c; c++) lines += *c == '\n';
-    if (lines < 4) at[1][3] = -0.45f;           /* a message: out of the way */
-    error = SIGN(SIGN_PICTURE, void *, DWORD, DWORD, DWORD)(sign, pixels, w, h, 4);
-    if (!error) error = SIGN(SIGN_WIDTH, float)(sign, w * 0.0014f);
-    if (!error) error = SIGN(SIGN_ON_DEVICE, DWORD, void *)(sign, 0, at);
-    if (!error) error = ((int (WINAPI *)(unsigned __int64))vr_overlay[SIGN_SHOW])(sign);
+    sign_down = lines < 4 ? 0.45f : 0.1f;       /* a message: out of the way */
+    at[1][3] = -sign_down;
+    if (!sign_shown) sign_new = 1;
+    error = SIGN(SIGN_PICTURE, void *, DWORD, DWORD, DWORD)(vr_sign, pixels, w, h, 4);
+    if (!error) error = SIGN(SIGN_WIDTH, float)(vr_sign, w * 0.0014f);
+    if (!error && !float_sign()) error = SIGN(SIGN_ON_DEVICE, DWORD, void *)(vr_sign, 0, at);         /* the headset is not seen: stuck to it */
+    if (!error) sign_shown = 1;
+    if (!error) error = ((int (WINAPI *)(unsigned __int64))vr_overlay[SIGN_SHOW])(vr_sign);
     DeleteObject(bitmap);
     if (error) log_line("headset: the text can't be shown, %s", ((const char *(WINAPI *)(int))vr_overlay[SIGN_ERROR])(error));
 #undef SIGN

@@ -2,13 +2,15 @@
 #include <windows.h>
 #include <string.h>
 typedef struct { DWORD number; unsigned __int64 pressed, touched; struct { float x, y; } axis[5]; } State;
-__declspec(dllexport) struct { DWORD token; int shown, pictures, w, h, bright; float width, z; State pad[2]; } fake = {1};
+__declspec(dllexport) struct { DWORD token; int shown, pictures, w, h, bright; float width, z; State pad[2]; float head[3][4], sign[3][4]; int seen, moves; } fake = {1};
 static void *signs[72], *system_list[48], *table[48], *game = table;
 static int WINAPI bad(void) { MessageBoxA(NULL, "wrong function", "fake_vr", 0); return 99; }
 static int WINAPI make(const char *key, const char *name, unsigned __int64 *out) { (void)key; (void)name; *out = 0x1234567890; return 0; }
 static int WINAPI order(unsigned __int64 s, DWORD n) { (void)n; return s != 0x1234567890; }
 static int WINAPI width(unsigned __int64 s, float w) { fake.width = w; return s != 0x1234567890; }
 static int WINAPI on_device(unsigned __int64 s, DWORD d, float (*m)[4]) { fake.z = m[2][3]; return s != 0x1234567890 || d; }
+static int WINAPI in_room(unsigned __int64 s, int from, float (*m)[4]) { memcpy(fake.sign, m, 48); fake.moves++; return s != 0x1234567890 || from != 1; }
+static void WINAPI poses(int from, float ahead, BYTE *p, DWORD n) { (void)ahead; memset(p, 0, 80 * n); memcpy(p, fake.head, 48); p[76] = fake.seen && from == 1 && n == 1; }
 static int WINAPI show(unsigned __int64 s) { fake.shown = 1; return s != 0x1234567890; }
 static int WINAPI hide(unsigned __int64 s) { fake.shown = 0; return s != 0x1234567890; }
 static int WINAPI picture(unsigned __int64 s, DWORD *p, DWORD w, DWORD h, DWORD deep)
@@ -31,8 +33,8 @@ __declspec(dllexport) void *__cdecl VR_GetGenericInterface(const char *name, int
     if (!table[34]) {
         for (i = 0; i < 72; i++) signs[i] = bad;
         for (i = 0; i < 48; i++) system_list[i] = table[i] = bad;
-        signs[1] = make; signs[20] = order; signs[22] = width; signs[35] = on_device; signs[41] = show; signs[42] = hide; signs[60] = picture;
-        system_list[19] = role; system_list[20] = class_of; system_list[34] = list_state;
+        signs[1] = make; signs[20] = order; signs[22] = width; signs[33] = in_room; signs[35] = on_device; signs[41] = show; signs[42] = hide; signs[60] = picture;
+        system_list[11] = poses; system_list[19] = role; system_list[20] = class_of; system_list[34] = list_state;
         table[34] = state_of; table[35] = state_pose;
     }
     if (!strcmp(name, "FnTable:IVROverlay_018")) return signs;

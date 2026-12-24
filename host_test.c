@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dinput.h>
+#include <math.h>
 #include <stdio.h>
 #include "megaloader.h"
 static IDXGISwapChain *chain; static ID3D11Device *dev; static ID3D11DeviceContext *ctx; static IDirectInputDevice8A *kb; static BYTE *keys;
@@ -24,7 +25,7 @@ static int shot(const char *file){ ID3D11Texture2D *b,*c; D3D11_TEXTURE2D_DESC d
   h.bfType=0x4d42; h.bfOffBits=54; h.bfSize=54+d.Width*d.Height*4; i.biSize=40; i.biWidth=d.Width; i.biHeight=-(LONG)d.Height; i.biPlanes=1; i.biBitCount=32; fwrite(&h,14,1,f); fwrite(&i,40,1,f);
   for(y=0;y<d.Height;y++){ BYTE *r=(BYTE*)m.pData+y*m.RowPitch; for(x=0;x<d.Width;x++){ BYTE o[4]={r[x*4+2],r[x*4+1],r[x*4],255}; if(o[0]>240&&o[1]>240&&o[2]>240) light++; fwrite(o,4,1,f);} }
   fclose(f); ID3D11DeviceContext_Unmap(ctx,(ID3D11Resource*)c,0); ID3D11Texture2D_Release(c); ID3D11Texture2D_Release(b); return light; }
-static int beats; static void beat(void){ beats++; }
+static HANDLE other; static int beats; static void beat(void){ beats++; }
 int main(void){ DXGI_SWAP_CHAIN_DESC sd={0}; IDirectInput8A *di; HRESULT hr; ID3D11Texture2D *b; int n;
   HWND w=CreateWindowA("STATIC","host",WS_POPUP,0,0,1280,720,NULL,NULL,NULL,NULL);
   sd.BufferCount=1; sd.BufferDesc.Width=1280; sd.BufferDesc.Height=720; sd.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; sd.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow=w; sd.SampleDesc.Count=1; sd.Windowed=TRUE;
@@ -33,6 +34,7 @@ int main(void){ DXGI_SWAP_CHAIN_DESC sd={0}; IDirectInput8A *di; HRESULT hr; ID3
   IDXGISwapChain_GetBuffer(chain,0,&IID_ID3D11Texture2D,(void**)&b); ID3D11Device_CreateRenderTargetView(dev,(ID3D11Resource*)b,NULL,&rtv); ID3D11Texture2D_Release(b);
   CHECK(SUCCEEDED(DirectInput8Create(GetModuleHandle(NULL),0x800,&IID_IDirectInput8A,(void**)&di,NULL)));
   CHECK(SUCCEEDED(IDirectInput8_CreateDevice(di,&GUID_SysKeyboard,&kb,NULL))); IDirectInputDevice8_SetDataFormat(kb,&c_dfDIKeyboard);
+  other=CreateFileA("Mods\\starting.tmp",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL); CHECK(other!=INVALID_HANDLE_VALUE);
   keys=(BYTE*)GetProcAddress(GetModuleHandleA("dinput8.dll"),"test_keys"); CHECK(keys!=NULL); if(!keys) return 1;
   step(5); n=shot("open.bmp"); printf("bright pixels, menu open: %d\n",n); CHECK(n>500);
   { int plain=n; keys[0x51]=0x80; step(3); n=shot("white.bmp"); printf("bright pixels, screen whited out: %d\n",n); CHECK(n>plain*5); keys[0x51]=0; step(15); n=shot("open.bmp"); printf("white gone: %d\n",n); CHECK(n==plain); }
@@ -42,9 +44,16 @@ int main(void){ DXGI_SWAP_CHAIN_DESC sd={0}; IDirectInput8A *di; HRESULT hr; ID3
   /* the headset: nothing until SteamVR runs, then the same text in front of the eyes, and controllers the game doesn't see while a mod uses them */
   { HMODULE vr=LoadLibraryA("openvr_api.dll"); const MegaApi *api=*(const MegaApi**)GetProcAddress(GetModuleHandleA("dinput8.dll"),"test_api"); int e;
     typedef struct { DWORD number; unsigned __int64 pressed,touched; struct{float x,y;}axis[5]; } State; typedef BYTE (__thiscall *Get)(void*,DWORD,State*,DWORD);
-    struct { DWORD token; int shown,pictures,w,h,bright; float width,z; State pad[2]; } *f=(void*)GetProcAddress(vr,"fake"); void **game=((void*(__cdecl*)(const char*,int*))GetProcAddress(vr,"VR_GetGenericInterface"))("IVRSystem_019",&e); State s;
+    struct { DWORD token; int shown,pictures,w,h,bright; float width,z; State pad[2]; float head[3][4],sign[3][4]; int seen,moves; } *f=(void*)GetProcAddress(vr,"fake"); void **game=((void*(__cdecl*)(const char*,int*))GetProcAddress(vr,"VR_GetGenericInterface"))("IVRSystem_019",&e); State s;
     #define ASK (memset(&s,0,sizeof s),(*(Get**)game)[34](game,2,&s,sizeof s))
     CHECK(api&&api->version==4&&!api->vr_buttons()); step(150); CHECK(f->shown&&f->pictures==1&&f->bright>300&&f->w>100&&f->width>.1f&&f->z<-1); step(5); CHECK(f->pictures==1); tap(0x52); CHECK(!f->shown); tap(0x52); CHECK(f->shown&&f->pictures==2);
+    /* it floats: still for a small look away, then after him, upright and facing him, never jumping */
+    { float a,c,was[3],most=0; int t,k; CHECK(!f->moves); tap(0x52); CHECK(!f->shown); f->seen=1; memset(f->head,0,48);
+#define TURN(d) (a=(d)*3.14159265f/180, c=cosf(a), f->head[0][0]=c, f->head[0][2]=sinf(a), f->head[1][1]=1, f->head[2][0]=-sinf(a), f->head[2][2]=c)
+      f->head[1][3]=1.6f; TURN(0); tap(0x52); CHECK(f->shown&&f->moves>3&&fabsf(f->sign[0][3])<.01f&&f->sign[2][3]<-1.7f&&f->sign[1][3]>1.1f&&f->sign[1][3]<1.2f&&f->sign[0][0]>.99f&&f->sign[1][1]>.96f&&f->sign[2][2]>.96f&&f->sign[1][2]>.2f);
+      TURN(8); step(20); CHECK(fabsf(f->sign[0][3])<.01f); TURN(90); for(k=0;k<3;k++) was[k]=f->sign[k][3]; for(t=0;t<200;t++){ float d=0; step(1); for(k=0;k<3;k++){ d+=(f->sign[k][3]-was[k])*(f->sign[k][3]-was[k]); was[k]=f->sign[k][3]; } if(sqrtf(d)>most) most=sqrtf(d); }
+      printf("the sign after turning left: %.2f %.2f %.2f, biggest step %.2f m\n",was[0],was[1],was[2],most); CHECK(was[0]<-1.7f&&fabsf(was[2])<.1f&&most>.01f&&most<.4f&&f->sign[0][2]>.96f&&f->sign[2][0]<-.99f&&fabsf(f->sign[1][0])<.001f&&f->sign[1][1]>.96f);
+      f->head[1][3]=1.2f; step(200); CHECK(f->sign[1][3]<.8f&&f->sign[1][3]>.7f); CHECK(f->shown); f->pictures=2; }
     f->pad[1].axis[0].y=.9f; f->pad[1].pressed=1ull<<33; step(2); CHECK(api->vr_buttons()==(VR_UP|VR_TRIGGER)); CHECK(ASK&&s.pressed==1ull<<33&&s.axis[0].y>.8f);
     api->block_vr(1); step(2); CHECK(api->vr_buttons()==(VR_UP|VR_TRIGGER)); CHECK(ASK&&!s.pressed&&s.axis[0].y==0); api->block_vr(0); step(2); CHECK(ASK&&!s.pressed); f->pad[1].axis[0].y=0; f->pad[1].pressed=0; step(2); f->pad[1].pressed=128; CHECK(ASK&&s.pressed==128);
     step(2); CHECK(api->vr_buttons()==VR_LOWER); f->pad[0].pressed=f->pad[1].pressed=1ull<<32; step(2); CHECK(api->vr_buttons()==(VR_BOTH_STICKS|VR_OTHER)); f->token=2; step(2); CHECK(!api->vr_buttons()); tap(0x52); CHECK(f->pictures==2); }
@@ -52,5 +61,5 @@ int main(void){ DXGI_SWAP_CHAIN_DESC sd={0}; IDirectInput8A *di; HRESULT hr; ID3
   { HMODULE d=GetModuleHandleA("dinput8.dll"); const MegaApi *api=*(const MegaApi**)GetProcAddress(d,"test_api"); GetForegroundWindow(); away=(BYTE*)GetProcAddress(d,"test_away"); CHECK(away!=NULL); beats=0; api->on_frame(beat); step(10); CHECK(beats==10); GetForegroundWindow(); CHECK(beats==10);
     *away=1; beats=0; keys[0x48]=0x80; step(50); CHECK(beats==50); CHECK(!api->key_held(0x48)); keys[0x48]=0; *away=0; step(20); }
   /* the crash marker: another program has it open for a while, and it still goes away */
-  { HANDLE other=CreateFileA("Mods\\starting.tmp",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL); CHECK(other!=INVALID_HANDLE_VALUE); step(660); CHECK(GetFileAttributesA("Mods\\starting.tmp")!=INVALID_FILE_ATTRIBUTES); CloseHandle(other); step(61); CHECK(GetFileAttributesA("Mods\\starting.tmp")==INVALID_FILE_ATTRIBUTES); }
+  { step(60); CHECK(GetFileAttributesA("Mods\\starting.tmp")!=INVALID_FILE_ATTRIBUTES); CloseHandle(other); step(61); CHECK(GetFileAttributesA("Mods\\starting.tmp")==INVALID_FILE_ATTRIBUTES); }
   printf(fails?"%d FAILED\n":"ALL OK\n",fails); return fails; }
