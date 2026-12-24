@@ -10,7 +10,6 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dinput.h>
-#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -198,14 +197,6 @@ static void show_text(const char *text)
 static volatile float white;            /* how white the screen is, 0 to 1 */
 static void flash(float amount) { white = amount > 0 ? amount < 1 ? amount : 1 : 0; }
 
-static struct { float x, y, turn, size; } arrow;        /* size is 0 when there's none */
-static void show_arrow(float x, float y, float turn, float size)
-{
-    EnterCriticalSection(&lock);
-    arrow.x = x; arrow.y = y; arrow.turn = turn; arrow.size = size > 0 && size <= 1 ? size : 0;
-    LeaveCriticalSection(&lock);
-}
-
 typedef HRESULT (WINAPI *PresentFn)(IDXGISwapChain *, UINT, UINT);
 typedef HRESULT (WINAPI *CreateFn)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *,
     UINT, UINT, const DXGI_SWAP_CHAIN_DESC *, IDXGISwapChain **, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
@@ -216,8 +207,7 @@ static CreateFn real_create;
 static ID3D11Device *gpu;               /* the device the items below belong to */
 static ID3D11DeviceContext *recorder;
 static ID3D11VertexShader *vertex_shader;
-static ID3D11PixelShader *pixel_shader, *white_shader, *arrow_shader;
-static ID3D11Buffer *arrow_turn;
+static ID3D11PixelShader *pixel_shader, *white_shader;
 static ID3D11SamplerState *sampler;
 static ID3D11BlendState *blend, *white_blend;
 static ID3D11RasterizerState *raster;
@@ -231,12 +221,7 @@ static const char shader_source[] =
     "struct V{float4 p:SV_Position;float2 u:TEXCOORD0;};"
     "V vs(uint i:SV_VertexID){V o;o.u=float2(i&1,i>>1);o.p=float4(o.u.x*2-1,1-o.u.y*2,0,1);return o;}"
     "float4 ps(V v):SV_Target{return t.Sample(s,v.u);}"
-    "float4 white(V v):SV_Target{return float4(1,1,1,1);}"
-    /* the arrow is a head with a tail, tip in the middle of the square it's drawn in */
-    "cbuffer A:register(b0){float4 a;};"
-    "float4 arrow(V v):SV_Target{float2 q=v.u*2-1;float2 p=float2(q.x*a.x+q.y*a.y,q.y*a.x-q.x*a.y);p.y=abs(p.y);"
-    "float d=p.x>-.5?p.y+p.x*.7:max(p.y-.13,-.95-p.x);d=max(d,p.x);float e=a.z;"
-    "float inside=saturate(.5-(d+.05)/e),all=saturate(.5-d/e);return float4(float3(.78,.4,1)*inside,1)*all*.92;}";
+    "float4 white(V v):SV_Target{return float4(1,1,1,1);}";
 
 #define RELEASE(x) do { if (x) { IUnknown_Release((IUnknown *)(x)); (x) = NULL; } } while (0)
 
@@ -253,8 +238,7 @@ static int setup_overlay(ID3D11Device *device)
 {
     HMODULE compiler;
     CompileFn d3dcompile = NULL;
-    ID3DBlob *vs, *ps, *ws, *as;
-    D3D11_BUFFER_DESC cd = {16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    ID3DBlob *vs, *ps, *ws;
     D3D11_SAMPLER_DESC sd = {0};
     D3D11_BLEND_DESC bd = {0};
     D3D11_RASTERIZER_DESC rd = {0};
@@ -262,7 +246,7 @@ static int setup_overlay(ID3D11Device *device)
     HRESULT hr = E_FAIL;
 
     RELEASE(recorder); RELEASE(vertex_shader); RELEASE(pixel_shader); RELEASE(sampler);
-    RELEASE(white_shader); RELEASE(white_blend); RELEASE(arrow_shader); RELEASE(arrow_turn);
+    RELEASE(white_shader); RELEASE(white_blend);
     RELEASE(blend); RELEASE(raster); RELEASE(no_depth); RELEASE(picture); RELEASE(gpu);
     made_for_height = 0;
 
@@ -274,8 +258,7 @@ static int setup_overlay(ID3D11Device *device)
     vs = compile(d3dcompile, "vs", "vs_4_0");
     ps = compile(d3dcompile, "ps", "ps_4_0");
     ws = compile(d3dcompile, "white", "ps_4_0");
-    as = compile(d3dcompile, "arrow", "ps_4_0");
-    if (vs && ps && ws && as) {
+    if (vs && ps && ws) {
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
@@ -295,8 +278,6 @@ static int setup_overlay(ID3D11Device *device)
             SUCCEEDED(hr = ID3D11Device_CreateSamplerState(device, &sd, &sampler)) &&
             SUCCEEDED(hr = ID3D11Device_CreateBlendState(device, &bd, &blend)) &&
             SUCCEEDED(hr = ID3D11Device_CreatePixelShader(device, ID3D10Blob_GetBufferPointer(ws), ID3D10Blob_GetBufferSize(ws), NULL, &white_shader)) &&
-            SUCCEEDED(hr = ID3D11Device_CreatePixelShader(device, ID3D10Blob_GetBufferPointer(as), ID3D10Blob_GetBufferSize(as), NULL, &arrow_shader)) &&
-            SUCCEEDED(hr = ID3D11Device_CreateBuffer(device, &cd, NULL, &arrow_turn)) &&
             (bd.RenderTarget[0].SrcBlend = bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR,
              bd.RenderTarget[0].DestBlend = bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_BLEND_FACTOR,
              SUCCEEDED(hr = ID3D11Device_CreateBlendState(device, &bd, &white_blend))) &&
@@ -304,7 +285,7 @@ static int setup_overlay(ID3D11Device *device)
             SUCCEEDED(hr = ID3D11Device_CreateDepthStencilState(device, &dd, &no_depth)))
             hr = ID3D11Device_CreateDeferredContext(device, 0, &recorder);
     }
-    RELEASE(vs); RELEASE(ps); RELEASE(ws); RELEASE(as);
+    RELEASE(vs); RELEASE(ps); RELEASE(ws);
     if (FAILED(hr)) { log_line("overlay: setup failed, code %08lx", hr); return 0; }
     gpu = device;
     ID3D11Device_AddRef(gpu);
@@ -380,15 +361,14 @@ static void draw_overlay(IDXGISwapChain *chain)
     D3D11_TEXTURE2D_DESC desc;
     char text[sizeof wanted];
     int changed;
-    float bright = white, ax, ay, turn, size;
+    float bright = white;
 
     EnterCriticalSection(&lock);
     memcpy(text, wanted, sizeof text);
     changed = text_changed;
     text_changed = 0;
-    ax = arrow.x; ay = arrow.y; turn = arrow.turn; size = arrow.size;
     LeaveCriticalSection(&lock);
-    if ((!text[0] && bright <= 0 && size <= 0) || overlay_failed) return;
+    if ((!text[0] && bright <= 0) || overlay_failed) return;
 
     if (FAILED(IDXGISwapChain_GetDevice(chain, &IID_ID3D11Device, (void **)&device))) return;
     if (device != gpu && !setup_overlay(device)) { overlay_failed = 1; RELEASE(device); return; }
@@ -398,7 +378,7 @@ static void draw_overlay(IDXGISwapChain *chain)
             made_for_height = desc.Height;
             make_picture(text, desc.Height);
         }
-        if ((bright > 0 || size > 0 || (text[0] && picture)) && SUCCEEDED(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)back, NULL, &target))) {
+        if ((bright > 0 || (text[0] && picture)) && SUCCEEDED(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)back, NULL, &target))) {
             D3D11_VIEWPORT view = {(float)(desc.Width / 40), (float)(desc.Height / 12), (float)picture_w, (float)picture_h, 0, 1};
             ID3D11DeviceContext_OMSetRenderTargets(recorder, 1, &target, NULL);
             ID3D11DeviceContext_OMSetDepthStencilState(recorder, no_depth, 0);
@@ -411,16 +391,6 @@ static void draw_overlay(IDXGISwapChain *chain)
                 ID3D11DeviceContext_OMSetBlendState(recorder, white_blend, factor, 0xffffffff);
                 ID3D11DeviceContext_RSSetViewports(recorder, 1, &all);
                 ID3D11DeviceContext_PSSetShader(recorder, white_shader, NULL, 0);
-                ID3D11DeviceContext_Draw(recorder, 4, 0);
-            }
-            if (size > 0) {
-                float half = size * desc.Height, how[4] = {cosf(turn), sinf(turn), 3 / half, 0};
-                D3D11_VIEWPORT around = {ax * desc.Width - half, ay * desc.Height - half, 2 * half, 2 * half, 0, 1};
-                ID3D11DeviceContext_UpdateSubresource(recorder, (ID3D11Resource *)arrow_turn, 0, NULL, how, 0, 0);
-                ID3D11DeviceContext_OMSetBlendState(recorder, blend, NULL, 0xffffffff);
-                ID3D11DeviceContext_RSSetViewports(recorder, 1, &around);
-                ID3D11DeviceContext_PSSetShader(recorder, arrow_shader, NULL, 0);
-                ID3D11DeviceContext_PSSetConstantBuffers(recorder, 0, 1, &arrow_turn);
                 ID3D11DeviceContext_Draw(recorder, 4, 0);
             }
             if (text[0] && picture) {
@@ -466,7 +436,7 @@ static HRESULT WINAPI my_create(IDXGIAdapter *adapter, D3D_DRIVER_TYPE type, HMO
 }
 
 /* --------------------------------------------------------------- the mods */
-static const MegaApi api = { MEGA_API_VERSION, log_line, on_frame, key_held, key_pressed, block_game_keys, show_text, hide_key, flash, show_arrow };
+static const MegaApi api = { MEGA_API_VERSION, log_line, on_frame, key_held, key_pressed, block_game_keys, show_text, hide_key, flash };
 
 /* If the game closed too soon last time, start once without mods. */
 static char guard_path[MAX_PATH + 32];
