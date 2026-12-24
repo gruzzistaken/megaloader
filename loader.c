@@ -142,7 +142,7 @@ static void new_frame(const BYTE *keys)
         if (front && is != down[i]) log_input(i, is, now);
         down[i] = is;
     }
-    if (++frames == 600) guard_done();
+    if (++frames >= 600 && frames % 60 == 0) guard_done();
     read_vr();
     for (i = 0; i < callback_count; i++) callbacks[i]();
 }
@@ -617,7 +617,17 @@ __declspec(dllexport) const MegaApi *test_api = &api;
 
 /* If the game closed too soon last time, start once without mods. */
 static char guard_path[MAX_PATH + 32];
-static void guard_done(void) { DeleteFileA(guard_path); }
+static int guard_left;
+/* Another program, such as a virus scanner, can have the file open, so this tries again until it's gone. */
+static void guard_done(void)
+{
+    static int told;
+    DWORD error;
+    if (!guard_left) return;
+    if (DeleteFileA(guard_path) || (error = GetLastError()) == ERROR_FILE_NOT_FOUND) { guard_left = 0; return; }
+    if (!told) log_line("can't delete starting.tmp yet (error %lu), trying again", error);
+    told = 1;
+}
 
 static void load_mods(void)
 {
@@ -632,7 +642,7 @@ static void load_mods(void)
         return;
     }
     guard = CreateFileA(guard_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (guard != INVALID_HANDLE_VALUE) CloseHandle(guard);
+    if (guard != INVALID_HANDLE_VALUE) { CloseHandle(guard); guard_left = 1; }
 
     snprintf(pattern, sizeof pattern, "%sMods\\*.dll", folder);
     search = FindFirstFileA(pattern, &found);

@@ -47,4 +47,6 @@ int main(void){ DXGI_SWAP_CHAIN_DESC sd={0}; IDirectInput8A *di; HRESULT hr; ID3
     f->pad[1].axis[0].y=.9f; f->pad[1].pressed=1ull<<33; step(2); CHECK(api->vr_buttons()==(VR_UP|VR_TRIGGER)); CHECK(ASK&&s.pressed==1ull<<33&&s.axis[0].y>.8f);
     api->block_vr(1); step(2); CHECK(api->vr_buttons()==(VR_UP|VR_TRIGGER)); CHECK(ASK&&!s.pressed&&s.axis[0].y==0); api->block_vr(0); step(2); CHECK(ASK&&!s.pressed); f->pad[1].axis[0].y=0; f->pad[1].pressed=0; step(2); f->pad[1].pressed=128; CHECK(ASK&&s.pressed==128);
     step(2); CHECK(api->vr_buttons()==VR_LOWER); f->pad[0].pressed=f->pad[1].pressed=1ull<<32; step(2); CHECK(api->vr_buttons()==(VR_BOTH_STICKS|VR_OTHER)); f->token=2; step(2); CHECK(!api->vr_buttons()); tap(0x52); CHECK(f->pictures==2); }
-  step(600); printf(fails?"%d FAILED\n":"ALL OK\n",fails); return fails; }
+  /* the crash marker: another program has it open for a while, and it still goes away */
+  { HANDLE other=CreateFileA("Mods\\starting.tmp",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL); CHECK(other!=INVALID_HANDLE_VALUE); step(660); CHECK(GetFileAttributesA("Mods\\starting.tmp")!=INVALID_FILE_ATTRIBUTES); CloseHandle(other); step(61); CHECK(GetFileAttributesA("Mods\\starting.tmp")==INVALID_FILE_ATTRIBUTES); }
+  printf(fails?"%d FAILED\n":"ALL OK\n",fails); return fails; }
