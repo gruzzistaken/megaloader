@@ -20,6 +20,7 @@ static void frame(void)
 {
     if (mega->key_pressed(0x52)) { open_menu = !open_menu; mega->log("test menu %s", open_menu ? "opened" : "closed"); draw(); }
     if (mega->version >= 3) mega->flash(mega->key_held(0x51) ? 1 : 0);    /* Keypad 3 */
+    if (mega->version >= 4) mega->show_arrow(0.5f, 0.75f, 1.5708f, mega->key_held(0x4F) ? 0.1f : 0);    /* Keypad 1: points down */
     if (open_menu && mega->key_pressed(0x48)) { presses++; draw(); }
 }
 

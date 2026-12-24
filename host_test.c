@@ -36,5 +36,6 @@ int main(void){ DXGI_SWAP_CHAIN_DESC sd={0}; IDirectInput8A *di; HRESULT hr; ID3
   { int plain=n; keys[0x51]=0x80; step(3); n=shot("white.bmp"); printf("bright pixels, screen whited out: %d\n",n); CHECK(n>plain*5); keys[0x51]=0; step(15); n=shot("open.bmp"); printf("white gone: %d\n",n); CHECK(n==plain); }
   tap(0x48); tap(0x48); n=shot("count.bmp"); CHECK(n>500);
   tap(0x52); n=shot("closed.bmp"); printf("menu closed: %d\n",n); CHECK(n==0);
+  keys[0x4F]=0x80; step(3); shot("arrow.bmp"); { BYTE px[3][4]; FILE*f=fopen("arrow.bmp","rb"); int i,ys[3]={530,480,560}; for(i=0;i<3;i++){ fseek(f,54+(ys[i]*1280+640)*4,SEEK_SET); fread(px[i],4,1,f);} fclose(f); CHECK(px[0][0]>200&&px[0][1]<130&&px[0][2]>150); CHECK(px[1][0]>200&&px[1][2]>150); CHECK(px[2][2]<80); } keys[0x4F]=0; step(15); CHECK(shot("closed.bmp")==0);   /* the arrow: head, tail, nothing past its tip */
   tap(0x52); CHECK(shot("again.bmp")>500);
   step(600); printf(fails?"%d FAILED\n":"ALL OK\n",fails); return fails; }
