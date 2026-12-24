@@ -1,0 +1,43 @@
+/* Stands in for SteamVR's openvr_api.dll: one headset and two controllers, and it keeps what it was asked. */
+#include <windows.h>
+#include <string.h>
+typedef struct { DWORD number; unsigned __int64 pressed, touched; struct { float x, y; } axis[5]; } State;
+__declspec(dllexport) struct { DWORD token; int shown, pictures, w, h, bright; float width, z; State pad[2]; } fake = {1};
+static void *signs[72], *system_list[48], *table[48], *game = table;
+static int WINAPI bad(void) { MessageBoxA(NULL, "wrong function", "fake_vr", 0); return 99; }
+static int WINAPI make(const char *key, const char *name, unsigned __int64 *out) { (void)key; (void)name; *out = 0x1234567890; return 0; }
+static int WINAPI order(unsigned __int64 s, DWORD n) { (void)n; return s != 0x1234567890; }
+static int WINAPI width(unsigned __int64 s, float w) { fake.width = w; return s != 0x1234567890; }
+static int WINAPI on_device(unsigned __int64 s, DWORD d, float (*m)[4]) { fake.z = m[2][3]; return s != 0x1234567890 || d; }
+static int WINAPI show(unsigned __int64 s) { fake.shown = 1; return s != 0x1234567890; }
+static int WINAPI hide(unsigned __int64 s) { fake.shown = 0; return s != 0x1234567890; }
+static int WINAPI picture(unsigned __int64 s, DWORD *p, DWORD w, DWORD h, DWORD deep)
+{
+    DWORD i;
+    fake.pictures++; fake.w = w; fake.h = h;
+    for (fake.bright = 0, i = 0; i < w * h; i++) if (p[i] == 0xffffffff) fake.bright++;
+    return s != 0x1234567890 || deep != 4;
+}
+static int WINAPI class_of(DWORD d) { return d == 0 ? 1 : d < 3 ? 2 : 0; }
+static int WINAPI role(DWORD d) { return d; }
+static BYTE __thiscall state_of(void *me, DWORD d, State *s, DWORD size) { if (me != &game || d < 1 || d > 2 || size != sizeof *s || size != 64) return 0; *s = fake.pad[d - 1]; return 1; }
+static BYTE __thiscall state_pose(void *me, int from, DWORD d, State *s, DWORD size, void *pose) { (void)from; (void)pose; return state_of(me, d, s, size); }
+static BYTE WINAPI list_state(DWORD d, State *s, DWORD size) { return ((BYTE (__thiscall *)(void *, DWORD, State *, DWORD))table[34])(&game, d, s, size); }     /* like the real one */
+__declspec(dllexport) DWORD __cdecl VR_GetInitToken(void) { return fake.token; }
+__declspec(dllexport) void *__cdecl VR_GetGenericInterface(const char *name, int *error)
+{
+    int i;
+    *error = 0;
+    if (!table[34]) {
+        for (i = 0; i < 72; i++) signs[i] = bad;
+        for (i = 0; i < 48; i++) system_list[i] = table[i] = bad;
+        signs[1] = make; signs[20] = order; signs[22] = width; signs[35] = on_device; signs[41] = show; signs[42] = hide; signs[60] = picture;
+        system_list[19] = role; system_list[20] = class_of; system_list[34] = list_state;
+        table[34] = state_of; table[35] = state_pose;
+    }
+    if (!strcmp(name, "FnTable:IVROverlay_018")) return signs;
+    if (!strcmp(name, "FnTable:IVRSystem_019")) return system_list;
+    if (!strcmp(name, "IVRSystem_019")) return &game;
+    *error = 105;
+    return NULL;
+}

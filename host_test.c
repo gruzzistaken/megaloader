@@ -5,6 +5,7 @@
 #include <d3d11.h>
 #include <dinput.h>
 #include <stdio.h>
+#include "megaloader.h"
 static IDXGISwapChain *chain; static ID3D11Device *dev; static ID3D11DeviceContext *ctx; static IDirectInputDevice8A *kb; static BYTE *keys;
 static ID3D11RenderTargetView *rtv;
 static int fails;
@@ -37,4 +38,13 @@ int main(void){ DXGI_SWAP_CHAIN_DESC sd={0}; IDirectInput8A *di; HRESULT hr; ID3
   tap(0x48); tap(0x48); n=shot("count.bmp"); CHECK(n>500);
   tap(0x52); n=shot("closed.bmp"); printf("menu closed: %d\n",n); CHECK(n==0);
   tap(0x52); CHECK(shot("again.bmp")>500);
+  /* the headset: nothing until SteamVR runs, then the same text in front of the eyes, and controllers the game doesn't see while a mod uses them */
+  { HMODULE vr=LoadLibraryA("openvr_api.dll"); const MegaApi *api=*(const MegaApi**)GetProcAddress(GetModuleHandleA("dinput8.dll"),"test_api"); int e;
+    typedef struct { DWORD number; unsigned __int64 pressed,touched; struct{float x,y;}axis[5]; } State; typedef BYTE (__thiscall *Get)(void*,DWORD,State*,DWORD);
+    struct { DWORD token; int shown,pictures,w,h,bright; float width,z; State pad[2]; } *f=(void*)GetProcAddress(vr,"fake"); void **game=((void*(__cdecl*)(const char*,int*))GetProcAddress(vr,"VR_GetGenericInterface"))("IVRSystem_019",&e); State s;
+    #define ASK (memset(&s,0,sizeof s),(*(Get**)game)[34](game,2,&s,sizeof s))
+    CHECK(api&&api->version==4&&!api->vr_buttons()); step(150); CHECK(f->shown&&f->pictures==1&&f->bright>300&&f->w>100&&f->width>.1f&&f->z<-1); step(5); CHECK(f->pictures==1); tap(0x52); CHECK(!f->shown); tap(0x52); CHECK(f->shown&&f->pictures==2);
+    f->pad[1].axis[0].y=.9f; f->pad[1].pressed=1ull<<33; step(2); CHECK(api->vr_buttons()==(VR_UP|VR_TRIGGER)); CHECK(ASK&&s.pressed==1ull<<33&&s.axis[0].y>.8f);
+    api->block_vr(1); step(2); CHECK(api->vr_buttons()==(VR_UP|VR_TRIGGER)); CHECK(ASK&&!s.pressed&&s.axis[0].y==0); api->block_vr(0); step(2); CHECK(ASK&&!s.pressed); f->pad[1].axis[0].y=0; f->pad[1].pressed=0; step(2); f->pad[1].pressed=128; CHECK(ASK&&s.pressed==128);
+    step(2); CHECK(api->vr_buttons()==VR_LOWER); f->pad[0].pressed=f->pad[1].pressed=1ull<<32; step(2); CHECK(api->vr_buttons()==(VR_BOTH_STICKS|VR_OTHER)); f->token=2; step(2); CHECK(!api->vr_buttons()); tap(0x52); CHECK(f->pictures==2); }
   step(600); printf(fails?"%d FAILED\n":"ALL OK\n",fails); return fails; }

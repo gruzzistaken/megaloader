@@ -91,6 +91,7 @@ static void guard_done(void);
 
 /* Keys and mouse buttons go in the log, but only while the game is in front:
  * nothing typed in another program is ever looked at. */
+static void read_vr(void);
 static int game_in_front(void)
 {
 #ifdef LOADER_TEST
@@ -142,7 +143,155 @@ static void new_frame(const BYTE *keys)
         down[i] = is;
     }
     if (++frames == 600) guard_done();
+    read_vr();
     for (i = 0; i < callback_count; i++) callbacks[i]();
+}
+
+/* ------------------------------------------------------------ the headset
+ * The game talks to SteamVR by itself. This asks the same openvr_api.dll for a sign in front of the player's eyes, for the
+ * text, and for the controllers' buttons. SteamVR gives out its functions as plain lists; the numbers are places in those. */
+#define VR_OVERLAY       "FnTable:IVROverlay_018"
+#define VR_SYSTEM        "FnTable:IVRSystem_019"
+enum { MAKE_SIGN = 1, SIGN_ERROR = 9, SIGN_ORDER = 20, SIGN_WIDTH = 22, SIGN_ON_DEVICE = 35, SIGN_SHOW = 41, SIGN_HIDE = 42, SIGN_PICTURE = 60 };
+enum { DEVICE_ROLE = 19, DEVICE_CLASS = 20, DEVICE_STATE = 34, DEVICE_STATE_POSE = 35 };
+#define VR_CONTROLLER    2              /* a class of device */
+#define VR_DEVICES       16             /* the first ones are enough: headset, base stations and controllers */
+#define STICK_FAR        0.6f
+typedef struct { DWORD number; unsigned __int64 pressed, touched; struct { float x, y; } axis[5]; } VrState;
+static HBITMAP draw_text(const char *text, int size, UINT *w, UINT *h, DWORD **pixels);
+typedef BYTE (__thiscall *VrStateFn)(void *, DWORD, VrState *, DWORD);
+typedef BYTE (__thiscall *VrStatePoseFn)(void *, int, DWORD, VrState *, DWORD, void *);
+static VrStateFn real_vr_state;
+static VrStatePoseFn real_vr_state_pose;
+static void **vr_system, **vr_overlay;
+static unsigned vr_held;
+static volatile int vr_blocked, vr_waiting, vr_failed;
+static volatile DWORD vr_asking;        /* the thread that is asking for the mods, which always get an answer */
+
+static BYTE __thiscall my_vr_state(void *, DWORD, VrState *, DWORD), __thiscall my_vr_state_pose(void *, int, DWORD, VrState *, DWORD, void *);
+/* 1 once the game has started SteamVR. It looks again now and then, because that can take a while. */
+static int vr_ready(void)
+{
+    static DWORD next, started;
+    static DWORD (__cdecl *token)(void);
+    HMODULE dll;
+    void *(__cdecl *get)(const char *, int *), **game;
+    int error = 0;
+    if (vr_system && token() == started) return 1;
+    if (vr_system) { log_line("headset gone"); vr_system = NULL; vr_failed = 1; vr_held = 0; }    /* its number changes when SteamVR stops */
+    if (vr_failed || (int)(GetTickCount() - next) < 0) return 0;
+    next = GetTickCount() + 1000;
+    if (!(dll = GetModuleHandleA("openvr_api.dll"))) return 0;
+    token = (void *)GetProcAddress(dll, "VR_GetInitToken");
+    get = (void *)GetProcAddress(dll, "VR_GetGenericInterface");
+    if (!token || !get || !token()) return 0;
+    vr_overlay = get(VR_OVERLAY, &error);
+    if (!vr_overlay || error) { vr_failed = 1; log_line("headset: no signs, error %d", error); return 0; }
+    game = get(VR_SYSTEM + 8, &error);          /* the same thing the way the game has it: an object with a table */
+    vr_system = get(VR_SYSTEM, &error);
+    if (!vr_system || error) { vr_failed = 1; vr_system = NULL; log_line("headset: no controllers, error %d", error); return 0; }
+    if (game) {
+        real_vr_state = (VrStateFn)swap_pointer(&(*(void ***)game)[DEVICE_STATE], my_vr_state);
+        real_vr_state_pose = (VrStatePoseFn)swap_pointer(&(*(void ***)game)[DEVICE_STATE_POSE], my_vr_state_pose);
+    }
+    started = token();
+    log_line("headset connected%s", real_vr_state ? "" : ", but the game keeps seeing the controllers");
+    return 1;
+}
+
+/* The controllers rest, as far as the game knows, while a mod uses them. */
+static void rest_vr(VrState *state, DWORD size)
+{
+    if (!state || size < sizeof *state || !(vr_blocked || vr_waiting) || vr_asking == GetCurrentThreadId()) return;
+    state->pressed = state->touched = 0;
+    memset(state->axis, 0, sizeof state->axis);
+}
+static BYTE __attribute__((thiscall, force_align_arg_pointer)) my_vr_state(void *system, DWORD device, VrState *state, DWORD size)
+{
+    BYTE result = real_vr_state(system, device, state, size);
+    rest_vr(state, size);
+    return result;
+}
+static BYTE __attribute__((thiscall, force_align_arg_pointer)) my_vr_state_pose(void *system, int from, DWORD device, VrState *state, DWORD size, void *pose)
+{
+    BYTE result = real_vr_state_pose(system, from, device, state, size, pose);
+    rest_vr(state, size);
+    return result;
+}
+
+static void read_vr(void)
+{
+    static unsigned __int64 before[VR_DEVICES];
+    static int logged;
+    unsigned now = 0;
+    int clicks = 0;
+    DWORD i;
+    if (!vr_ready()) return;
+    vr_asking = GetCurrentThreadId();
+    for (i = 1; i < VR_DEVICES; i++) {
+        VrState state = {0};
+        int k;
+        if (((int (WINAPI *)(DWORD))vr_system[DEVICE_CLASS])(i) != VR_CONTROLLER) continue;
+        if (!((BYTE (WINAPI *)(DWORD, VrState *, DWORD))vr_system[DEVICE_STATE])(i, &state, sizeof state)) continue;
+        if (state.pressed != before[i] && logged < 200) {
+            logged++;
+            log_line("controller %lu (%s): buttons %08lx%08lx, sticks %.1f %.1f, %.1f, %.1f", i, ((int (WINAPI *)(DWORD))vr_system[DEVICE_ROLE])(i) == 1 ? "left" : "right",
+                     (DWORD)(state.pressed >> 32), (DWORD)state.pressed, state.axis[0].x, state.axis[0].y, state.axis[1].x, state.axis[2].x);
+        }
+        before[i] = state.pressed;
+        if (state.pressed >> 32 & 1) clicks++;
+        if (state.axis[0].y > STICK_FAR) now |= VR_UP;
+        if (state.axis[0].y < -STICK_FAR) now |= VR_DOWN;
+        if (state.axis[0].x > STICK_FAR) now |= VR_RIGHT;
+        if (state.axis[0].x < -STICK_FAR) now |= VR_LEFT;
+        for (k = 0; k < 64; k++) if (state.pressed >> k & 1) now |= k == 33 ? VR_TRIGGER : k == 1 ? VR_UPPER : k == 7 ? VR_LOWER : VR_OTHER;
+    }
+    vr_asking = 0;
+    if (clicks > 1) now |= VR_BOTH_STICKS;
+    vr_held = now;
+    if (vr_waiting && !now) vr_waiting = 0;
+}
+static unsigned vr_buttons(void) { return vr_held; }
+/* When it's over, the game only gets the controllers back once every button is up. */
+static void block_vr(int on)
+{
+    if (vr_blocked && !on) vr_waiting = 1;
+    vr_blocked = on != 0;
+}
+
+/* Straight ahead and a bit down, and it moves along with the head. */
+static void show_vr_text(const char *text)
+{
+    static char shown[4096];
+    static unsigned __int64 sign;
+    float at[3][4] = {{1, 0, 0, 0}, {0, 1, 0, -0.1f}, {0, 0, 1, -1.8f}};
+    const char *c;
+    DWORD *pixels;
+    HBITMAP bitmap;
+    UINT w, h;
+    int lines = 1, error;
+    if (!strcmp(text, shown) || !vr_ready()) return;
+    snprintf(shown, sizeof shown, "%s", text);
+#define SIGN(place, ...) ((int (WINAPI *)(unsigned __int64, __VA_ARGS__))vr_overlay[place])
+    if (!sign) {
+        if ((error = ((int (WINAPI *)(const char *, const char *, unsigned __int64 *))vr_overlay[MAKE_SIGN])("megaloader.text", "MegaLoader", &sign))) {
+            log_line("headset: can't make a sign, %s", ((const char *(WINAPI *)(int))vr_overlay[SIGN_ERROR])(error));
+            vr_failed = 1; sign = 0;
+            return;
+        }
+        SIGN(SIGN_ORDER, DWORD)(sign, 10);
+    }
+    if (!*text) { ((int (WINAPI *)(unsigned __int64))vr_overlay[SIGN_HIDE])(sign); return; }
+    if (!(bitmap = draw_text(text, 28, &w, &h, &pixels))) return;
+    for (c = text; *c; c++) lines += *c == '\n';
+    if (lines < 4) at[1][3] = -0.45f;           /* a message: out of the way */
+    error = SIGN(SIGN_PICTURE, void *, DWORD, DWORD, DWORD)(sign, pixels, w, h, 4);
+    if (!error) error = SIGN(SIGN_WIDTH, float)(sign, w * 0.0014f);
+    if (!error) error = SIGN(SIGN_ON_DEVICE, DWORD, void *)(sign, 0, at);
+    if (!error) error = ((int (WINAPI *)(unsigned __int64))vr_overlay[SIGN_SHOW])(sign);
+    DeleteObject(bitmap);
+    if (error) log_line("headset: the text can't be shown, %s", ((const char *(WINAPI *)(int))vr_overlay[SIGN_ERROR])(error));
+#undef SIGN
 }
 
 typedef HRESULT (WINAPI *GetStateFn)(IDirectInputDevice8A *, DWORD, void *);
@@ -294,62 +443,71 @@ static int setup_overlay(ID3D11Device *device)
     return 1;
 }
 
-/* Draws the text with Windows' own fonts into a picture for the graphics card. */
-static void make_picture(const char *text, UINT screen_h)
+/* Draws the text with Windows' own fonts: white on see-through black. The caller deletes the bitmap. */
+static HBITMAP draw_text(const char *text, int size, UINT *w, UINT *h, DWORD **pixels)
 {
-    int size = screen_h / 40 < 14 ? 14 : (int)screen_h / 40, pad = size / 2, x, y;
+    int pad = size / 2, x, y;
     HDC dc = CreateCompatibleDC(NULL);
     HFONT font = CreateFontA(-size, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Segoe UI");
     HGDIOBJ old_font = SelectObject(dc, font), old_bitmap;
     RECT box = {0, 0, 0, 0};
     BITMAPINFO info = {0};
     HBITMAP bitmap;
-    DWORD *pixels = NULL;
 
-    RELEASE(picture);
     DrawTextA(dc, text, -1, &box, DT_CALCRECT | DT_NOPREFIX);
-    picture_w = box.right + 2 * pad;
-    picture_h = box.bottom + 2 * pad;
-    if (picture_w > 4096) picture_w = 4096;
-    if (picture_h > 4096) picture_h = 4096;
+    *w = box.right + 2 * pad;
+    *h = box.bottom + 2 * pad;
+    if (*w > 4096) *w = 4096;
+    if (*h > 4096) *h = 4096;
     info.bmiHeader.biSize = sizeof info.bmiHeader;
-    info.bmiHeader.biWidth = picture_w;
-    info.bmiHeader.biHeight = -(LONG)picture_h;
+    info.bmiHeader.biWidth = *w;
+    info.bmiHeader.biHeight = -(LONG)*h;
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 32;
-    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)pixels, NULL, 0);
     if (bitmap) {
-        D3D11_TEXTURE2D_DESC td = {0};
-        D3D11_SUBRESOURCE_DATA data = {0};
-        ID3D11Texture2D *texture = NULL;
         old_bitmap = SelectObject(dc, bitmap);
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(255, 255, 255));
         OffsetRect(&box, pad, pad);
         DrawTextA(dc, text, -1, &box, DT_NOPREFIX);
         GdiFlush();
-        for (y = 0; y < (int)picture_h; y++)
-            for (x = 0; x < (int)picture_w; x++) {
-                DWORD *p = &pixels[y * picture_w + x], c = *p & 255;
-                *p = (170 + c * 85 / 255) << 24 | c << 16 | c << 8 | c;   /* white on see-through black */
+        for (y = 0; y < (int)*h; y++)
+            for (x = 0; x < (int)*w; x++) {
+                DWORD *p = &(*pixels)[y * *w + x], c = *p & 255;
+                *p = (170 + c * 85 / 255) << 24 | c << 16 | c << 8 | c;
             }
-        td.Width = picture_w; td.Height = picture_h;
-        td.MipLevels = td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_IMMUTABLE;
-        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        data.pSysMem = pixels;
-        data.SysMemPitch = picture_w * 4;
-        if (SUCCEEDED(ID3D11Device_CreateTexture2D(gpu, &td, &data, &texture)))
-            ID3D11Device_CreateShaderResourceView(gpu, (ID3D11Resource *)texture, NULL, &picture);
-        RELEASE(texture);
         SelectObject(dc, old_bitmap);
-        DeleteObject(bitmap);
     }
     SelectObject(dc, old_font);
     DeleteObject(font);
     DeleteDC(dc);
+    return bitmap;
+}
+
+/* The text as a picture for the graphics card. */
+static void make_picture(const char *text, UINT screen_h)
+{
+    D3D11_TEXTURE2D_DESC td = {0};
+    D3D11_SUBRESOURCE_DATA data = {0};
+    ID3D11Texture2D *texture = NULL;
+    DWORD *pixels = NULL;
+    HBITMAP bitmap = draw_text(text, screen_h / 40 < 14 ? 14 : (int)screen_h / 40, &picture_w, &picture_h, &pixels);
+
+    RELEASE(picture);
+    if (!bitmap) return;
+    td.Width = picture_w; td.Height = picture_h;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    data.pSysMem = pixels;
+    data.SysMemPitch = picture_w * 4;
+    if (SUCCEEDED(ID3D11Device_CreateTexture2D(gpu, &td, &data, &texture)))
+        ID3D11Device_CreateShaderResourceView(gpu, (ID3D11Resource *)texture, NULL, &picture);
+    RELEASE(texture);
+    DeleteObject(bitmap);
 }
 
 static void draw_overlay(IDXGISwapChain *chain)
@@ -369,6 +527,7 @@ static void draw_overlay(IDXGISwapChain *chain)
     changed = text_changed;
     text_changed = 0;
     LeaveCriticalSection(&lock);
+    show_vr_text(text);
     if ((!text[0] && bright <= 0) || overlay_failed) return;
 
     if (FAILED(IDXGISwapChain_GetDevice(chain, &IID_ID3D11Device, (void **)&device))) return;
@@ -437,7 +596,11 @@ static HRESULT WINAPI my_create(IDXGIAdapter *adapter, D3D_DRIVER_TYPE type, HMO
 }
 
 /* --------------------------------------------------------------- the mods */
-static const MegaApi api = { MEGA_API_VERSION, log_line, on_frame, key_held, key_pressed, block_game_keys, show_text, hide_key, flash };
+static const MegaApi api = { MEGA_API_VERSION, log_line, on_frame, key_held, key_pressed, block_game_keys, show_text, hide_key, flash, vr_buttons, block_vr };
+
+#ifdef LOADER_TEST
+__declspec(dllexport) const MegaApi *test_api = &api;
+#endif
 
 /* If the game closed too soon last time, start once without mods. */
 static char guard_path[MAX_PATH + 32];

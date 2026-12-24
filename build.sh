@@ -12,6 +12,6 @@ $C -shared -o build/first_mod.dll first_mod.c & b=$!
 wait $a && wait $b || exit 1
 [ "$1" = test ] || exit 0
 rm -rf testrun; mkdir -p testrun/Mods
-$C -DLOADER_TEST -shared -o testrun/dinput8.dll loader.c -lgdi32 -ldxguid -luuid && cp build/first_mod.dll testrun/Mods/ &&
+$C -DLOADER_TEST -shared -o testrun/dinput8.dll loader.c -lgdi32 -ldxguid -luuid && cp build/first_mod.dll testrun/Mods/ && $C -shared -o testrun/openvr_api.dll fake_vr.c &&
 $C -o testrun/MegatonRainfall.exe host_test.c -ld3d11 -ldinput8 -ldxguid -luuid || exit 1
 cd testrun && ./MegatonRainfall.exe; r=$?; cat Mods/loader_log.txt; ls Mods; exit $r
