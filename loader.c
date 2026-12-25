@@ -13,11 +13,13 @@
 #include <stdarg.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "megaloader.h"
 
 #define GAME_EXE "MegatonRainfall.exe"
 #define MAX_CALLBACKS 32
+#define COUNT_OF(list) ((int)(sizeof(list) / sizeof *(list)))
 #define GRACE_MS 100            /* a key counts as let go after this long up */
 
 static HMODULE self;
@@ -456,6 +458,63 @@ static void show_text(const char *text)
     LeaveCriticalSection(&lock);
 }
 
+/* ---- pictures in the corners. The lock guards all of it but the views, which only the drawing thread uses. */
+static struct { DWORD *pixels; int w, h, changed, vr_changed; float size; } corners[4];
+static ID3D11ShaderResourceView *corner_views[COUNT_OF(corners)];
+static void show_picture(int corner, const unsigned *pixels, int w, int h, float size)
+{
+    DWORD *copy = NULL, *old;
+    if (corner < 0 || corner >= COUNT_OF(corners)) return;
+    if (pixels && w > 0 && h > 0 && w <= 4096 && h <= 4096 && size > 0 && (copy = malloc(w * h * 4))) memcpy(copy, pixels, w * h * 4);
+    EnterCriticalSection(&lock);
+    old = corners[corner].pixels;
+    if (old || copy) corners[corner].changed = corners[corner].vr_changed = 1;
+    corners[corner].pixels = copy;
+    corners[corner].w = w; corners[corner].h = h;
+    corners[corner].size = size;
+    LeaveCriticalSection(&lock);
+    free(old);
+}
+
+/* In a headset they sit at the edge of what he sees, and move with his head. */
+#define CORNER_FAR       1.8f           /* m */
+#define CORNER_SIDE      0.62f          /* m to the picture's outer edge */
+#define CORNER_UP        0.52f
+#define CORNER_SCALE     1.5f           /* m for a picture as high as the screen */
+static void show_vr_corners(void)
+{
+    static unsigned __int64 signs[COUNT_OF(corners)];
+    int i, k, n, error, w, h;
+    float size;
+    for (i = 0; i < COUNT_OF(corners); i++) {
+        float at[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, -CORNER_FAR}};
+        BYTE *pixels = NULL;
+        char name[32];
+        if (!corners[i].vr_changed || !vr_ready()) continue;
+        EnterCriticalSection(&lock);
+        corners[i].vr_changed = 0;
+        w = corners[i].w; h = corners[i].h; size = corners[i].size;
+        if (corners[i].pixels && (pixels = malloc(w * h * 4))) memcpy(pixels, corners[i].pixels, w * h * 4);
+        LeaveCriticalSection(&lock);
+        if (!pixels) { if (signs[i]) ((int (WINAPI *)(unsigned __int64))vr_overlay[SIGN_HIDE])(signs[i]); continue; }
+        for (n = 0; n < w * h; n++) {           /* SteamVR wants red first, and plain colors */
+            BYTE *p = pixels + n * 4, blue = p[0];
+            p[0] = p[2]; p[2] = blue;
+            for (k = 0; k < 3 && p[3]; k++) p[k] = p[k] >= p[3] ? 255 : p[k] * 255 / p[3];
+        }
+        snprintf(name, sizeof name, "megaloader.corner%d", i);
+        error = signs[i] ? 0 : ((int (WINAPI *)(const char *, const char *, unsigned __int64 *))vr_overlay[MAKE_SIGN])(name, "MegaLoader", &signs[i]);
+        at[0][3] = (CORNER_SIDE - size * CORNER_SCALE * w / h / 2) * (i & 1 ? 1 : -1);
+        at[1][3] = (CORNER_UP - size * CORNER_SCALE / 2) * (i & 2 ? -1 : 1);
+        if (!error) error = ((int (WINAPI *)(unsigned __int64, void *, DWORD, DWORD, DWORD))vr_overlay[SIGN_PICTURE])(signs[i], pixels, w, h, 4);
+        if (!error) error = ((int (WINAPI *)(unsigned __int64, float))vr_overlay[SIGN_WIDTH])(signs[i], size * CORNER_SCALE * w / h);
+        if (!error) error = ((int (WINAPI *)(unsigned __int64, DWORD, void *))vr_overlay[SIGN_ON_DEVICE])(signs[i], 0, at);
+        if (!error) error = ((int (WINAPI *)(unsigned __int64))vr_overlay[SIGN_SHOW])(signs[i]);
+        if (error) log_line("headset: the picture in corner %d can't be shown, %s", i, ((const char *(WINAPI *)(int))vr_overlay[SIGN_ERROR])(error));
+        free(pixels);
+    }
+}
+
 static volatile float white;            /* how white the screen is, 0 to 1 */
 static void flash(float amount) { white = amount > 0 ? amount < 1 ? amount : 1 : 0; }
 
@@ -470,7 +529,7 @@ static ID3D11Device *gpu;               /* the device the items below belong to 
 static ID3D11DeviceContext *recorder;
 static ID3D11VertexShader *vertex_shader;
 static ID3D11PixelShader *pixel_shader, *white_shader;
-static ID3D11SamplerState *sampler;
+static ID3D11SamplerState *sampler, *smooth_sampler;
 static ID3D11BlendState *blend, *white_blend;
 static ID3D11RasterizerState *raster;
 static ID3D11DepthStencilState *no_depth;
@@ -506,7 +565,10 @@ static int setup_overlay(ID3D11Device *device)
     D3D11_RASTERIZER_DESC rd = {0};
     D3D11_DEPTH_STENCIL_DESC dd = {0};
     HRESULT hr = E_FAIL;
+    int i;
 
+    for (i = 0; i < COUNT_OF(corners); i++) { RELEASE(corner_views[i]); corners[i].changed = 1; }
+    RELEASE(smooth_sampler);
     RELEASE(recorder); RELEASE(vertex_shader); RELEASE(pixel_shader); RELEASE(sampler);
     RELEASE(white_shader); RELEASE(white_blend);
     RELEASE(blend); RELEASE(raster); RELEASE(no_depth); RELEASE(picture); RELEASE(gpu);
@@ -538,6 +600,7 @@ static int setup_overlay(ID3D11Device *device)
         if (SUCCEEDED(hr = ID3D11Device_CreateVertexShader(device, ID3D10Blob_GetBufferPointer(vs), ID3D10Blob_GetBufferSize(vs), NULL, &vertex_shader)) &&
             SUCCEEDED(hr = ID3D11Device_CreatePixelShader(device, ID3D10Blob_GetBufferPointer(ps), ID3D10Blob_GetBufferSize(ps), NULL, &pixel_shader)) &&
             SUCCEEDED(hr = ID3D11Device_CreateSamplerState(device, &sd, &sampler)) &&
+            (sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, SUCCEEDED(hr = ID3D11Device_CreateSamplerState(device, &sd, &smooth_sampler))) &&
             SUCCEEDED(hr = ID3D11Device_CreateBlendState(device, &bd, &blend)) &&
             SUCCEEDED(hr = ID3D11Device_CreatePixelShader(device, ID3D10Blob_GetBufferPointer(ws), ID3D10Blob_GetBufferSize(ws), NULL, &white_shader)) &&
             (bd.RenderTarget[0].SrcBlend = bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR,
@@ -597,29 +660,60 @@ static HBITMAP draw_text(const char *text, int size, UINT *w, UINT *h, DWORD **p
     return bitmap;
 }
 
-/* The text as a picture for the graphics card. */
-static void make_picture(const char *text, UINT screen_h)
+/* Gives a picture to the graphics card. */
+static void upload(const DWORD *pixels, UINT w, UINT h, ID3D11ShaderResourceView **view)
 {
     D3D11_TEXTURE2D_DESC td = {0};
     D3D11_SUBRESOURCE_DATA data = {0};
     ID3D11Texture2D *texture = NULL;
-    DWORD *pixels = NULL;
-    HBITMAP bitmap = draw_text(text, screen_h / 40 < 14 ? 14 : (int)screen_h / 40, &picture_w, &picture_h, &pixels);
-
-    RELEASE(picture);
-    if (!bitmap) return;
-    td.Width = picture_w; td.Height = picture_h;
+    RELEASE(*view);
+    td.Width = w; td.Height = h;
     td.MipLevels = td.ArraySize = 1;
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_IMMUTABLE;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     data.pSysMem = pixels;
-    data.SysMemPitch = picture_w * 4;
+    data.SysMemPitch = w * 4;
     if (SUCCEEDED(ID3D11Device_CreateTexture2D(gpu, &td, &data, &texture)))
-        ID3D11Device_CreateShaderResourceView(gpu, (ID3D11Resource *)texture, NULL, &picture);
+        ID3D11Device_CreateShaderResourceView(gpu, (ID3D11Resource *)texture, NULL, view);
     RELEASE(texture);
+}
+
+static void make_picture(const char *text, UINT screen_h)
+{
+    DWORD *pixels = NULL;
+    HBITMAP bitmap = draw_text(text, screen_h / 40 < 14 ? 14 : (int)screen_h / 40, &picture_w, &picture_h, &pixels);
+
+    RELEASE(picture);
+    if (!bitmap) return;
+    upload(pixels, picture_w, picture_h, &picture);
     DeleteObject(bitmap);
+}
+
+/* Where each corner's picture goes. Gives how many there are. */
+static int place_corners(UINT screen_w, UINT screen_h, D3D11_VIEWPORT *views)
+{
+    int i, count = 0;
+    EnterCriticalSection(&lock);
+    for (i = 0; i < COUNT_OF(corners); i++) {
+        D3D11_VIEWPORT v = {0, 0, 0, 0, 0, 1};
+        views[i] = v;
+        if (corners[i].changed) {
+            corners[i].changed = 0;
+            if (corners[i].pixels) upload(corners[i].pixels, corners[i].w, corners[i].h, &corner_views[i]);
+            else RELEASE(corner_views[i]);
+        }
+        if (!corner_views[i] || !corners[i].pixels) continue;
+        v.Height = floorf(corners[i].size * screen_h + 0.5f);
+        v.Width = floorf(v.Height * corners[i].w / corners[i].h + 0.5f);
+        v.TopLeftX = i & 1 ? screen_w - screen_w / 40 - v.Width : screen_w / 40;
+        v.TopLeftY = i & 2 ? screen_h - screen_h / 40 - v.Height : screen_h / 40;
+        views[i] = v;
+        count++;
+    }
+    LeaveCriticalSection(&lock);
+    return count;
 }
 
 static void draw_overlay(IDXGISwapChain *chain)
@@ -631,7 +725,8 @@ static void draw_overlay(IDXGISwapChain *chain)
     ID3D11CommandList *commands = NULL;
     D3D11_TEXTURE2D_DESC desc;
     char text[sizeof wanted];
-    int changed;
+    D3D11_VIEWPORT places[COUNT_OF(corners)];
+    int changed, i, pictures = 0;
     float bright = white;
 
     EnterCriticalSection(&lock);
@@ -640,7 +735,9 @@ static void draw_overlay(IDXGISwapChain *chain)
     text_changed = 0;
     LeaveCriticalSection(&lock);
     show_vr_text(text);
-    if ((!text[0] && bright <= 0) || overlay_failed) return;
+    show_vr_corners();
+    for (i = 0; i < COUNT_OF(corners); i++) pictures += corners[i].pixels != NULL;
+    if ((!text[0] && bright <= 0 && !pictures) || overlay_failed) return;
 
     if (FAILED(IDXGISwapChain_GetDevice(chain, &IID_ID3D11Device, (void **)&device))) return;
     if (device != gpu && !setup_overlay(device)) { overlay_failed = 1; RELEASE(device); return; }
@@ -650,7 +747,8 @@ static void draw_overlay(IDXGISwapChain *chain)
             made_for_height = desc.Height;
             make_picture(text, desc.Height);
         }
-        if ((bright > 0 || (text[0] && picture)) && SUCCEEDED(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)back, NULL, &target))) {
+        pictures = place_corners(desc.Width, desc.Height, places);
+        if ((bright > 0 || pictures || (text[0] && picture)) && SUCCEEDED(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)back, NULL, &target))) {
             D3D11_VIEWPORT view = {(float)(desc.Width / 40), (float)(desc.Height / 12), (float)picture_w, (float)picture_h, 0, 1};
             ID3D11DeviceContext_OMSetRenderTargets(recorder, 1, &target, NULL);
             ID3D11DeviceContext_OMSetDepthStencilState(recorder, no_depth, 0);
@@ -663,6 +761,15 @@ static void draw_overlay(IDXGISwapChain *chain)
                 ID3D11DeviceContext_OMSetBlendState(recorder, white_blend, factor, 0xffffffff);
                 ID3D11DeviceContext_RSSetViewports(recorder, 1, &all);
                 ID3D11DeviceContext_PSSetShader(recorder, white_shader, NULL, 0);
+                ID3D11DeviceContext_Draw(recorder, 4, 0);
+            }
+            for (i = 0; i < COUNT_OF(corners); i++) {
+                if (!places[i].Width) continue;
+                ID3D11DeviceContext_OMSetBlendState(recorder, blend, NULL, 0xffffffff);
+                ID3D11DeviceContext_RSSetViewports(recorder, 1, &places[i]);
+                ID3D11DeviceContext_PSSetShader(recorder, pixel_shader, NULL, 0);
+                ID3D11DeviceContext_PSSetSamplers(recorder, 0, 1, &smooth_sampler);
+                ID3D11DeviceContext_PSSetShaderResources(recorder, 0, 1, &corner_views[i]);
                 ID3D11DeviceContext_Draw(recorder, 4, 0);
             }
             if (text[0] && picture) {
@@ -708,7 +815,7 @@ static HRESULT WINAPI my_create(IDXGIAdapter *adapter, D3D_DRIVER_TYPE type, HMO
 }
 
 /* --------------------------------------------------------------- the mods */
-static const MegaApi api = { MEGA_API_VERSION, log_line, on_frame, key_held, key_pressed, block_game_keys, show_text, hide_key, flash, vr_buttons, block_vr };
+static const MegaApi api = { MEGA_API_VERSION, log_line, on_frame, key_held, key_pressed, block_game_keys, show_text, hide_key, flash, vr_buttons, block_vr, show_picture };
 
 #ifdef LOADER_TEST
 __declspec(dllexport) const MegaApi *test_api = &api;

@@ -37,6 +37,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
 | `hide_key` | Hides one key from the game |
 | `show_text` | Shows text until you change it |
 | `flash` | Whites out the screen, from 0 to 1 |
+| `show_picture` | Shows a picture in a corner of the screen |
 
 `first_mod.c` is a complete example with a small menu.
 

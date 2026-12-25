@@ -2,20 +2,23 @@
 #include <windows.h>
 #include <string.h>
 typedef struct { DWORD number; unsigned __int64 pressed, touched; struct { float x, y; } axis[5]; } State;
-__declspec(dllexport) struct { DWORD token; int shown, pictures, w, h, bright; float width, z; State pad[2]; float head[3][4], sign[3][4]; int seen, moves; } fake = {1};
+__declspec(dllexport) struct { DWORD token; int shown, pictures, w, h, bright; float width, z; State pad[2]; float head[3][4], sign[3][4]; int seen, moves; struct { int shown, w, h; DWORD first; float width, at[3]; } corner[4]; } fake = {1};
+#define CORNER(s) (&fake.corner[(int)(s) - 100])
+#define IS_CORNER(s) ((s) >= 100 && (s) < 104)
 static void *signs[72], *system_list[48], *table[48], *game = table;
 static int WINAPI bad(void) { MessageBoxA(NULL, "wrong function", "fake_vr", 0); return 99; }
-static int WINAPI make(const char *key, const char *name, unsigned __int64 *out) { (void)key; (void)name; *out = 0x1234567890; return 0; }
+static int WINAPI make(const char *key, const char *name, unsigned __int64 *out) { (void)name; *out = strstr(key, "corner") ? 100 + key[strlen(key) - 1] - '0' : 0x1234567890; return 0; }
 static int WINAPI order(unsigned __int64 s, DWORD n) { (void)n; return s != 0x1234567890; }
-static int WINAPI width(unsigned __int64 s, float w) { fake.width = w; return s != 0x1234567890; }
-static int WINAPI on_device(unsigned __int64 s, DWORD d, float (*m)[4]) { fake.z = m[2][3]; return s != 0x1234567890 || d; }
+static int WINAPI width(unsigned __int64 s, float w) { if (IS_CORNER(s)) { CORNER(s)->width = w; return 0; } fake.width = w; return s != 0x1234567890; }
+static int WINAPI on_device(unsigned __int64 s, DWORD d, float (*m)[4]) { if (IS_CORNER(s)) { CORNER(s)->at[0] = m[0][3]; CORNER(s)->at[1] = m[1][3]; CORNER(s)->at[2] = m[2][3]; return d; } fake.z = m[2][3]; return s != 0x1234567890 || d; }
 static int WINAPI in_room(unsigned __int64 s, int from, float (*m)[4]) { memcpy(fake.sign, m, 48); fake.moves++; return s != 0x1234567890 || from != 1; }
 static void WINAPI poses(int from, float ahead, BYTE *p, DWORD n) { (void)ahead; memset(p, 0, 80 * n); memcpy(p, fake.head, 48); p[76] = fake.seen && from == 1 && n == 1; }
-static int WINAPI show(unsigned __int64 s) { fake.shown = 1; return s != 0x1234567890; }
-static int WINAPI hide(unsigned __int64 s) { fake.shown = 0; return s != 0x1234567890; }
+static int WINAPI show(unsigned __int64 s) { if (IS_CORNER(s)) { CORNER(s)->shown = 1; return 0; } fake.shown = 1; return s != 0x1234567890; }
+static int WINAPI hide(unsigned __int64 s) { if (IS_CORNER(s)) { CORNER(s)->shown = 0; return 0; } fake.shown = 0; return s != 0x1234567890; }
 static int WINAPI picture(unsigned __int64 s, DWORD *p, DWORD w, DWORD h, DWORD deep)
 {
     DWORD i;
+    if (IS_CORNER(s)) { CORNER(s)->w = w; CORNER(s)->h = h; CORNER(s)->first = *p; return deep != 4; }
     fake.pictures++; fake.w = w; fake.h = h;
     for (fake.bright = 0, i = 0; i < w * h; i++) if (p[i] == 0xffffffff) fake.bright++;
     return s != 0x1234567890 || deep != 4;
