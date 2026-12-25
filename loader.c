@@ -684,7 +684,13 @@ static void upload(const DWORD *pixels, UINT w, UINT h, ID3D11ShaderResourceView
 static void make_picture(const char *text, UINT screen_h)
 {
     DWORD *pixels = NULL;
-    HBITMAP bitmap = draw_text(text, screen_h / 40 < 14 ? 14 : (int)screen_h / 40, &picture_w, &picture_h, &pixels);
+    int size = screen_h / 40 < 14 ? 14 : (int)screen_h / 40;
+    HBITMAP bitmap = draw_text(text, size, &picture_w, &picture_h, &pixels);
+    if (bitmap && picture_h > screen_h * 9 / 10) {          /* a long menu gets smaller letters, so all of it fits */
+        size = (int)(size * (screen_h * 0.89f) / picture_h);
+        DeleteObject(bitmap);
+        bitmap = draw_text(text, size < 9 ? 9 : size, &picture_w, &picture_h, &pixels);
+    }
 
     RELEASE(picture);
     if (!bitmap) return;
