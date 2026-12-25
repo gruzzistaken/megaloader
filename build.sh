@@ -7,6 +7,7 @@ cd "$(dirname "$0")" || exit 1
 PATH="$(cd "${W64DEVKIT:-../buildtools/w64devkit}" && pwd)/bin:$PATH"
 C="gcc -O2 -Wall -Wextra -static-libgcc -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -s"
 mkdir -p build
+[ "$1" = link ] && { mkdir -p build/link; $C -DTEST_LINK -shared -o build/link/dinput8.dll loader.c -lgdi32 -ldxguid -luuid; exit; }        # for testing: takes pictures when a mod asks
 $C -shared -o build/dinput8.dll loader.c -lgdi32 -ldxguid -luuid & a=$!
 $C -shared -o build/first_mod.dll first_mod.c & b=$!
 wait $a && wait $b || exit 1

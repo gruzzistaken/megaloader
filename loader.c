@@ -796,9 +796,56 @@ static void draw_overlay(IDXGISwapChain *chain)
     RELEASE(device);
 }
 
+#ifdef TEST_LINK      /* only for testing: a mod can ask for a picture of the screen */
+static char snap_path[MAX_PATH];
+__declspec(dllexport) void test_snap(const char *path) { snprintf(snap_path, sizeof snap_path, "%s", path); }
+static void test_picture(IDXGISwapChain *chain)
+{
+    static ID3D11Texture2D *copy; static int bad;
+    ID3D11Device *d = NULL; ID3D11DeviceContext *c = NULL; ID3D11Texture2D *back = NULL; D3D11_TEXTURE2D_DESC desc; D3D11_MAPPED_SUBRESOURCE m;
+    if (!snap_path[0] || bad) return;
+    if (FAILED(IDXGISwapChain_GetDevice(chain, &IID_ID3D11Device, (void **)&d))) return;
+    ID3D11Device_GetImmediateContext(d, &c);
+    if (SUCCEEDED(IDXGISwapChain_GetBuffer(chain, 0, &IID_ID3D11Texture2D, (void **)&back))) {
+        ID3D11Texture2D_GetDesc(back, &desc);
+        if (!copy) {
+            D3D11_TEXTURE2D_DESC e = desc;
+            log_line("pictures: %ux%u format %d samples %u", desc.Width, desc.Height, desc.Format, desc.SampleDesc.Count);
+            e.Usage = D3D11_USAGE_STAGING; e.BindFlags = e.MiscFlags = 0; e.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (desc.SampleDesc.Count != 1 || FAILED(ID3D11Device_CreateTexture2D(d, &e, NULL, &copy))) bad = 1;
+        }
+        if (copy) {
+            ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)copy, (ID3D11Resource *)back);
+            if (SUCCEEDED(ID3D11DeviceContext_Map(c, (ID3D11Resource *)copy, 0, D3D11_MAP_READ, 0, &m))) {
+                int w = desc.Width / 2, h = desc.Height / 2, x, y, k, swap = desc.Format == 28 || desc.Format == 29;
+                static BYTE row[4096 * 3 + 4]; FILE *f;
+                int line = (w * 3 + 3) & ~3;
+                BITMAPFILEHEADER a = {0x4d42, 54 + line * h, 0, 0, 54}; BITMAPINFOHEADER b = {40, w, -h, 1, 24, 0, 0, 0, 0, 0, 0};
+                if ((f = fopen(snap_path, "wb"))) {
+                    fwrite(&a, 14, 1, f); fwrite(&b, 40, 1, f);
+                    for (y = 0; y < h; y++) {
+                        const BYTE *p = (BYTE *)m.pData + y * 2 * m.RowPitch;
+                        for (x = 0; x < w; x++) for (k = 0; k < 3; k++) row[x * 3 + k] = p[x * 8 + (swap ? 2 - k : k)];
+                        fwrite(row, line, 1, f);
+                    }
+                    fclose(f);
+                }
+                ID3D11DeviceContext_Unmap(c, (ID3D11Resource *)copy, 0);
+            }
+        }
+        RELEASE(back);
+    }
+    RELEASE(c); RELEASE(d);
+    snap_path[0] = 0;
+}
+#endif
+
 static HRESULT WINAPI my_present(IDXGISwapChain *chain, UINT interval, UINT flags)
 {
     if (!(flags & DXGI_PRESENT_TEST)) draw_overlay(chain);
+#ifdef TEST_LINK
+    if (!(flags & DXGI_PRESENT_TEST)) test_picture(chain);
+#endif
     return real_present(chain, interval, flags);
 }
 
