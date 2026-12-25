@@ -459,7 +459,7 @@ static void show_text(const char *text)
 }
 
 /* ---- pictures in the corners. The lock guards all of it but the views, which only the drawing thread uses. */
-static struct { DWORD *pixels; int w, h, changed, vr_changed; float size; } corners[4];
+static struct { DWORD *pixels; int w, h, changed, vr_changed; float size; } corners[5];       /* the last one is the middle */
 static ID3D11ShaderResourceView *corner_views[COUNT_OF(corners)];
 static void show_picture(int corner, const unsigned *pixels, int w, int h, float size)
 {
@@ -506,6 +506,7 @@ static void show_vr_corners(void)
         error = signs[i] ? 0 : ((int (WINAPI *)(const char *, const char *, unsigned __int64 *))vr_overlay[MAKE_SIGN])(name, "MegaLoader", &signs[i]);
         at[0][3] = (CORNER_SIDE - size * CORNER_SCALE * w / h / 2) * (i & 1 ? 1 : -1);
         at[1][3] = (CORNER_UP - size * CORNER_SCALE / 2) * (i & 2 ? -1 : 1);
+        if (i == MIDDLE) at[0][3] = at[1][3] = 0;
         if (!error) error = ((int (WINAPI *)(unsigned __int64, void *, DWORD, DWORD, DWORD))vr_overlay[SIGN_PICTURE])(signs[i], pixels, w, h, 4);
         if (!error) error = ((int (WINAPI *)(unsigned __int64, float))vr_overlay[SIGN_WIDTH])(signs[i], size * CORNER_SCALE * w / h);
         if (!error) error = ((int (WINAPI *)(unsigned __int64, DWORD, void *))vr_overlay[SIGN_ON_DEVICE])(signs[i], 0, at);
@@ -709,6 +710,7 @@ static int place_corners(UINT screen_w, UINT screen_h, D3D11_VIEWPORT *views)
         v.Width = floorf(v.Height * corners[i].w / corners[i].h + 0.5f);
         v.TopLeftX = i & 1 ? screen_w - screen_w / 40 - v.Width : screen_w / 40;
         v.TopLeftY = i & 2 ? screen_h - screen_h / 40 - v.Height : screen_h / 40;
+        if (i == MIDDLE) { v.TopLeftX = floorf((screen_w - v.Width) / 2); v.TopLeftY = floorf((screen_h - v.Height) / 2); }
         views[i] = v;
         count++;
     }
