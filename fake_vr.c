@@ -2,7 +2,7 @@
 #include <windows.h>
 #include <string.h>
 typedef struct { DWORD number; unsigned __int64 pressed, touched; struct { float x, y; } axis[5]; } State;
-__declspec(dllexport) struct { DWORD token; int shown, pictures, w, h, bright; float width, z; State pad[2]; float head[3][4], sign[3][4]; int seen, moves; struct { int shown, w, h; DWORD first; float width, at[3]; } corner[6]; } fake = {1};
+__declspec(dllexport) struct { DWORD token; int shown, pictures, w, h, bright; float width, z; State pad[2]; float head[3][4], sign[3][4]; int seen, moves; struct { int shown, w, h; DWORD first; float width, at[3]; } corner[7]; } fake = {1};
 #define CORNER(s) (&fake.corner[(int)(s) - 100])
 #define IS_CORNER(s) ((s) >= 100 && (s) < 106)
 static void *signs[72], *system_list[48], *table[48], *game = table;

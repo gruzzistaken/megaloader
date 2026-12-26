@@ -459,7 +459,7 @@ static void show_text(const char *text)
 }
 
 /* ---- pictures in the corners. The lock guards all of it but the views, which only the drawing thread uses. */
-static struct { DWORD *pixels; int w, h, changed, vr_changed; float size; } corners[6];       /* TOP_LEFT and the others */
+static struct { DWORD *pixels; int w, h, changed, vr_changed; float size; } corners[LEFT_SIDE + 1];       /* TOP_LEFT and the others */
 static ID3D11ShaderResourceView *corner_views[COUNT_OF(corners)];
 static void show_picture(int corner, const unsigned *pixels, int w, int h, float size)
 {
