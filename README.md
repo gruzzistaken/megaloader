@@ -39,7 +39,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
 | `flash` | Whites out the screen, from 0 to 1 |
 | `vr_buttons` | Reads the buttons and sticks of the VR controllers |
 | `block_vr` | Hides the VR controllers' buttons and sticks from the game |
-| `show_picture` | Shows a picture in a corner or the middle of the screen, and in the headset |
+| `show_picture` | Shows a picture in a corner, in the middle or at the right side of the screen, and in the headset |
 
 `first_mod.c` is a complete example with a small menu.
 
