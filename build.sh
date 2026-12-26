@@ -5,7 +5,8 @@
 # W64DEVKIT is where w64devkit (the x86 version) is.
 cd "$(dirname "$0")" || exit 1
 PATH="$(cd "${W64DEVKIT:-../buildtools/w64devkit}" && pwd)/bin:$PATH"
-C="gcc -O2 -Wall -Wextra -static-libgcc -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -s"
+# The loader reads memory of the game and of Windows as all kinds of things, and the compiler may not think it never does that.
+C="gcc -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks -O2 -Wall -Wextra -static-libgcc -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -s"
 mkdir -p build
 [ "$1" = link ] && { mkdir -p build/link; $C -DTEST_LINK -shared -o build/link/dinput8.dll loader.c -lgdi32 -ldxguid -luuid; exit; }        # for testing: takes pictures when a mod asks
 $C -shared -o build/dinput8.dll loader.c -lgdi32 -ldxguid -luuid & a=$!
