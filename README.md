@@ -1,6 +1,6 @@
 # MegaLoader
 
-A small mod loader for Megaton Rainfall on Windows. It loads mods written in C (or anything else that makes a 32-bit DLL) and gives them the keyboard, text on the screen and a log.
+A small mod loader for Megaton Rainfall on Windows. It loads mods written in C (or anything else that makes a 32-bit DLL) and gives them the keyboard, text and pictures on the screen, VR controllers and a log.
 
 To play a mod made with it, see [Villain Sandbox](https://github.com/gruzzistaken/megaton-villain-sandbox). Its download already includes MegaLoader.
 
@@ -37,7 +37,9 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
 | `hide_key` | Hides one key from the game |
 | `show_text` | Shows text until you change it |
 | `flash` | Whites out the screen, from 0 to 1 |
-| `show_picture` | Shows a picture in a corner of the screen |
+| `vr_buttons` | Reads the buttons and sticks of the VR controllers |
+| `block_vr` | Hides the VR controllers' buttons and sticks from the game |
+| `show_picture` | Shows a picture in a corner or the middle of the screen, and in the headset |
 
 `first_mod.c` is a complete example with a small menu.
 
