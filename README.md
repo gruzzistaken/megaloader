@@ -2,7 +2,7 @@
 
 A small mod loader for Megaton Rainfall on Windows. It loads mods written in C (or anything else that makes a 32-bit DLL) and gives them the keyboard, text and pictures on the screen, VR controllers and a log.
 
-To play a mod made with it, see [Villain Sandbox](https://github.com/gruzzistaken/megaton-villain-sandbox). Its download already includes MegaLoader.
+To play a mod made with it, see [Rainfall Revamped](https://github.com/gruzzistaken/megaton-villain-sandbox). Its download already includes MegaLoader.
 
 ## Install
 
