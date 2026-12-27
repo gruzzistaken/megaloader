@@ -2,9 +2,9 @@
 #include <windows.h>
 #include <string.h>
 typedef struct { DWORD number; unsigned __int64 pressed, touched; struct { float x, y; } axis[5]; } State;
-__declspec(dllexport) struct { DWORD token; int shown, pictures, w, h, bright; float width, z; State pad[2]; float head[3][4], sign[3][4]; int seen, moves; struct { int shown, w, h; DWORD first; float width, at[3]; } corner[7]; } fake = {1};
+__declspec(dllexport) struct { DWORD token; int shown, pictures, w, h, bright; float width, z; State pad[2]; float head[3][4], sign[3][4]; int seen, moves; struct { int shown, w, h; DWORD first; float width, at[3]; } corner[8]; } fake = {1};
 #define CORNER(s) (&fake.corner[(int)(s) - 100])
-#define IS_CORNER(s) ((s) >= 100 && (s) < 106)
+#define IS_CORNER(s) ((s) >= 100 && (s) < 108)
 static void *signs[72], *system_list[48], *table[48], *game = table;
 static int WINAPI bad(void) { MessageBoxA(NULL, "wrong function", "fake_vr", 0); return 99; }
 static int WINAPI make(const char *key, const char *name, unsigned __int64 *out) { (void)name; *out = strstr(key, "corner") ? 100 + key[strlen(key) - 1] - '0' : 0x1234567890; return 0; }
